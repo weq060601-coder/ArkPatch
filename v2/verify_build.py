@@ -11,10 +11,12 @@ class VerificationError(RuntimeError):
                 'changed':'校验期间文件被改动','unexpected':'新增位置已有同名文件',
                 'missing':'缺少旧版文件','target':'文件已是目标版本，安装记录仍为旧版',
                 'chunk':f'数据块与旧版不符，起始字节 {offset}'}[code]
-        advice={'changed':'请关闭占用文件的程序，再复查该文件。',
+        advice={'hash':'请点「扫描修复」按旧清单核对数据块。',
+                'chunk':'请点「扫描修复」核对并补齐异常数据块。',
+                'changed':'请关闭占用文件的程序，再复查该文件。',
                 'unexpected':'请先独立备份并核对同名文件，勿直接删除。',
                 'target':'请在 Steam 中核对安装状态，不要手动改版本号。'}.get(
-                code,'请先还原同一版本的原文件，或备份存档后用 Steam 验证游戏文件完整性。Steam 可能启动更新并需要额外空间。')
+                code,'文件缺失或长度已改变，无法安全按块替换。请核对安装位置，或还原同一版本的原文件。')
         super().__init__(f'{reason}\n{name}\n\n尚未写入游戏。{advice}\n补丁缓存已保留，开关 Steam 无法修复文件内容。')
 
 def statinfo(f):
@@ -39,8 +41,27 @@ def _blocks(stream,record,name,diagnose):
     while block:=stream.read(4*1024**2):
         yield block
 
-def verify(which='old', *, only=None):
+def chunks(record):
+    end=0
+    for i,(offset,n,h) in enumerate(record['chunks']):
+        check(type(offset)==type(n)==int and offset==end and 0<n<=64*1024**2
+              and re.fullmatch('[a-f0-9]{40}',h),'旧版数据块清单无效，不能修复。')
+        end+=n
+        yield i,offset,n,h
+    check(end==record['size'],'旧版数据块范围不完整，不能修复。')
+
+def scan_blocks(stream,record,name,bad):
+    for i,offset,n,h in chunks(record):
+        b=stream.read(n)
+        if len(b)!=n:raise VerificationError('changed',name)
+        if hashlib.sha1(b).hexdigest()!=h:
+            bad.append([i,hashlib.sha256(b).hexdigest()])
+        yield b
+
+def verify(which='old', *, only=None, scan=False):
+    check(not scan or (only is None and which=='old'),'需要完整的旧版扫描。')
     meta=audit()
+    damaged={}
     result={'index':index_hash,'files':{}}
     started=last=time.monotonic()
     done=0
@@ -61,7 +82,9 @@ def verify(which='old', *, only=None):
         digest=hashlib.sha1()
         progress(stage,file.name,done,total,force=True)
         with open(file,'rb',buffering=0) as h:
-            for block in _blocks(h,r,name,only is not None):
+            bad=[]
+            source=scan_blocks(h,r,name,bad) if scan else _blocks(h,r,name,only is not None)
+            for block in source:
                 digest.update(block)
                 done+=len(block)
                 now=time.monotonic()
@@ -73,9 +96,17 @@ def verify(which='old', *, only=None):
         actual=digest.hexdigest()
         if actual!=r['sha']:
             code='target' if which=='old' and actual==p['target']['sha'] else 'hash'
-            raise VerificationError(code,name,r['sha'],actual)
-        print('verified',which,file.name,flush=True)
+            if not scan or code=='target':
+                raise VerificationError(code,name,r['sha'],actual)
+            check(bad,'整文件摘要与分块清单不一致，无法安全修复 '+name)
+            damaged[name]=bad
+        else:
+            check(not bad,'分块清单与整文件摘要冲突，无法安全修复 '+name)
+            print('verified',which,file.name,flush=True)
         result['files'][name]=before
+    if damaged:
+        # A scan is not a verification certificate. Never pass it to start().
+        return dict(result,bad=damaged)
     if only is not None:return
     from offline_engine import statefile
     statefile(workspace/f'{which}-verified.json',result)

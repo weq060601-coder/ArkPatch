@@ -1,4 +1,4 @@
-"""Desktop front end contract. All commands except 'apply' and 'continue'
+"""Desktop front end contract. All commands except 'apply', 'repair' and 'continue'
 are read-only for Steam. One process owns the lock through final verification."""
 from pathlib import Path
 from datetime import datetime
@@ -8,9 +8,10 @@ import settings as cfg
 from preflight import check,audit,load,unique,check_cache
 from project import preview,parts,open_project,jobid,prepare
 from offline_engine import state,statefile,quiet
-from steam_blocks import proc,main as fetch
+from steam_blocks import proc,main as fetch,transfer
 from verify_build import verify,statinfo,VerificationError
 from apply_start import start
+import repair
 from events import emit,progress,Paused,checkpoint
 from version_index import versions, CacheError, sources
 
@@ -87,6 +88,8 @@ def classify(r,armed=False,mid=False,failure=None):
             return 'mismatch','Steam 目标与公开版不同','请核对下方版本号。保持更新暂停，等待 Steam 同步，必要时重启客户端。'
         if armed and failure:
             name=Path(failure['name']).name
+            if failure.get('code') in ('hash','chunk'):
+                return 'repair','旧版文件有差异',name+'  ·  可按块修复，确认后才会替换。'
             return 'repair','旧版校验未通过',name+'  ·  请先核对原文件，再单独复查。'
         if armed:return 'continue','上次任务可以继续','将重新核对已缓存的数据块，保留校验通过的内容。'
         return 'available','发现可用更新','先计算缺少的数据块和各盘空间，确认后才开始下载。'
@@ -133,14 +136,24 @@ def verification_failure(m):
         pass
     return None
 
-def verify_source(m,only=None):
+def verify_source(m,only=None,*,scan=False):
     marker=cfg.workspace/'verify-error.json'
     try:
-        verify(only=only)
+        damaged=verify(only=only,scan=scan)
     except VerificationError as exc:
         statefile(marker,dict(job=jobid(m),index=cfg.index_hash,code=exc.code,name=exc.name,
                               offset=exc.offset,time=int(time.time())))
         raise
+    if damaged:
+        name=next(iter(damaged['bad']))
+        row=next(r for r in m['files'] if r['name']==name)
+        offset=load(row)['old']['chunks'][damaged['bad'][name][0][0]][0]
+        statefile(marker,dict(job=jobid(m),index=cfg.index_hash,code='chunk',name=name,
+                              offset=offset,time=int(time.time())))
+        statefile(cfg.workspace/'repair-scan.json',damaged)
+        quote,_=repair.estimate(m,damaged)
+        emit('repairPlan',approval=plan_id(m,quote),**quote)
+        return damaged
     if marker.is_file():marker.unlink()
 
 def status():
@@ -190,7 +203,15 @@ def cache_files():
         check(re.fullmatch(r'plan-\d+\.json',row['filename']),'计划名称异常')
         f=v/row['filename']
         check(hashfile(f)==row['digest'],'计划摘要不符')
-        for loc,(size,h) in unique(state(f,{})):
+        plan=state(f,{})
+        blocks=list(unique(plan))
+        if c.get('repairId') and row['name'] in c.get('repaired',{}):
+            scan=state(cfg.workspace/'old-verified.json',{})
+            check(repair.fingerprint(scan)==c['repairId'],'修复记录已变化，保留缓存。')
+            for i,_ in scan['bad'][row['name']]:
+                _,size,h=plan['old']['chunks'][i]
+                blocks.append((base/f"{plan['depot']}-{h}.bin",(size,h)))
+        for loc,(size,h) in blocks:
             check(re.fullmatch(r'\d+-[a-f0-9]{40}\.bin',loc.name),'缓存文件名称无效')
             file=base/loc.name
             if file.is_file() and not file.is_symlink() and file.stat().st_nlink==1 and file.stat().st_size==size:files[file]=h
@@ -217,33 +238,54 @@ def offline_cache(m):
     quiet()
     check(check_cache(m['files'],probe=True),'补丁缓存不全。请登录 Steam 并暂停游戏更新，再继续下载。')
 
-def worker(key):
+def same_update(m):
+    current=parts()
+    check(jobid(current)==jobid(m) and content_ids(current)==content_ids(m),'检测到另一版本或内容包，请重新检查')
+
+def authorize_repair(m,approved):
+    check(verification_failure(m),'未检测到旧版差异，请重新检查。')
+    scan=state(cfg.workspace/'repair-scan.json',{})
+    check(scan and scan.get('bad'),'请先扫描异常块。')
+    quote,needed=repair.estimate(m,scan)
+    check(approved==plan_id(m,quote),'修复方案、文件或空间估算已变化，请重新扫描并确认。')
+    checkpoint()
+    if needed:
+        check(proc(),'缺少旧版修复块。请登录 Steam 并保持更新暂停，再点「扫描修复」。')
+        require_safe()
+        same_update(m)
+        transfer(m,needed,repair=True)
+    checkpoint()
+    repair.stage(m,scan)
+    same_update(m)
+    return quote['scan']
+
+def worker(key,approved=''):
+    repair_id=None
     m=audit()
     check(jobid(m)==key and cfg.workspace==open_project(m)[0],'任务版本已改变')
     check(not (cfg.vault/'write'/'complete.json').exists(),'此版本已经完成')
     if (cfg.vault/'write'/'transaction.json').exists():
+        check(not approved,'写入已开始，请保持 Steam 关闭并恢复写入。')
         quiet()
     else:
-        check(not verification_failure(m),'请先复查校验未通过的文件。')
-        current=parts()
-        check(jobid(current)==key and content_ids(current)==content_ids(m),'检测到另一版本或内容包，请重新检查')
-        online=proc()
-        if online:
+        same_update(m)
+        if proc():require_safe()
+        else:quiet()
+        if approved:
+            repair_id=authorize_repair(m,approved)
+        else:
+            check(not verification_failure(m),'请先复查校验未通过的文件。')
+            if verify_source(m,scan=True):return
+            repair.fill_recovery(m)
+        checkpoint()
+        if proc():
             require_safe()
+            fetch()
         else:
             offline_cache(m)
-        # Never use a persisted success marker to skip a full verification.
-        verify_source(m)
-        checkpoint()
-        if online:
-            if proc():
-                require_safe()
-                fetch()
-            else:
-                offline_cache(m)
         checkpoint()
     cfg.validate_paths()
-    start()
+    start(repair_id=repair_id)
     emit('completed',build=m['target'],count=len(m['files']))
 def require_safe():
     import winreg
@@ -269,6 +311,18 @@ def execute(action,key='',approved=''):
             clean(action=='clean');return
         now=status()
         check(now['job']==key,'版本已变化，请重新检查。')
+        if action in ('scan','repair'):
+            check(now['mode']=='repair' and now.get('failureCode') in ('hash','chunk'),
+                  '当前没有可按块修复的旧文件。')
+            with locked('writer.lock'):
+                if action=='repair':
+                    check(re.fullmatch('[0-9a-f]{64}',approved),'请确认修复方案。')
+                    worker(key,approved)
+                else:
+                    m=audit()
+                    same_update(m)
+                    if not verify_source(m,scan=True):emit('rescanned')
+            return
         if action=='recheck':
             check(now['mode']=='repair','当前任务没有需要复查的文件。')
             m=audit()

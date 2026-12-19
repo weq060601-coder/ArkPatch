@@ -29,8 +29,10 @@ class IncidentTests(unittest.TestCase):
                   patch.object(ui,'manifest_status',side_effect=lambda r,*s:s),
                   patch.object(ui,'emit') as emit,patch.object(ui,'fetch') as fetch,
                   patch.object(ui,'start') as start,patch.object(ui,'launch_worker') as launch):
-                with self.assertRaises(VerificationError) as err:ui.worker('111-222')
-                self.assertEqual(err.exception.code,'hash')
+                ui.worker('111-222')
+                self.assertEqual(emit.call_args.args[0],'repairPlan')
+                self.assertEqual(emit.call_args.kwargs['blocks'],1)
+                emit.reset_mock()
                 status=ui.status()
                 self.assertEqual(status['mode'],'repair')
                 self.assertEqual(status['failureFile'],file.name)
@@ -104,7 +106,8 @@ class IncidentTests(unittest.TestCase):
                 f.write_bytes(data)
                 game=eng.root/meta['files'][0]['name']
                 game.write_bytes(b'!'*game.stat().st_size)
-                with self.assertRaises(VerificationError):ui.worker('111-222')
+                with patch.object(ui,'emit') as emit:ui.worker('111-222')
+                self.assertEqual(emit.call_args.args[0],'repairPlan')
                 start.assert_not_called();fetch.assert_not_called()
                 self.assertEqual(eng.acf.read_bytes(),original)
         self.fixture(exercise)

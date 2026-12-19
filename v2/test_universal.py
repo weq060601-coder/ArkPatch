@@ -168,8 +168,19 @@ class MultiGame(unittest.TestCase):
                     blocks.main()
                 self.assertFalse(payload)
                 vb.verify()
+                # Use the selected game's own app ID and depot for old-block repair.
+                (game/path).write_bytes(b'!'*len(a)+b)
+                payload[engine.digest(a)]=a
+                with (patch.object(blocks,'proc',return_value=True),patch.object(blocks.subprocess,'run',side_effect=send),
+                      patch.object(ui,'require_safe'),patch.object(ui,'proc',return_value=True),patch.object(ui,'emit') as result):
+                    ui.verify_source(meta,scan=True)
+                    self.assertEqual(result.call_args.args[0],'repairPlan')
+                    self.assertEqual(result.call_args.kwargs['missing'],1)
+                    repair_id=ui.authorize_repair(meta,result.call_args.kwargs['approval'])
+                    self.assertFalse(payload)
+                self.assertEqual((game/path).read_bytes(),b'!'*len(a)+b)
                 with patch.object(engine,'quiet'):
-                    with patch.object(engine,'patch_one',side_effect=InterruptedError),self.assertRaises(InterruptedError):engine.run()
+                    with patch.object(engine,'patch_one',side_effect=InterruptedError),self.assertRaises(InterruptedError):engine.run(repair_id=repair_id)
                     self.assertEqual(cfg.interrupted(),app)
                     self.assertEqual(acf.read_bytes(),original)
                     engine.run()

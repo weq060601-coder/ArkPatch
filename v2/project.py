@@ -122,7 +122,12 @@ def prepare(meta):
                 if x>=0:continue
                 events.progress('保护旧版数据',Path(p['name']).name)
                 off,n,h=p['old']['chunks'][j];file.seek(off);b=file.read(n)
-                check(len(b)==n and digest(b)==h,'旧版校验失败 '+p['name'])
+                check(len(b)==n,'旧版读取不完整 '+p['name'])
+                if digest(b)!=h:
+                    # Never file a modified block under the official digest.
+                    # Full verification will propose repair before any game write.
+                    meta['pendingRecovery']=True
+                    continue
                 saved(folder/(h+'.bin'),b)
         print('已保护',p['name'])
     check(meta['files'],'Empty')

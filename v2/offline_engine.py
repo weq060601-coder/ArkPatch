@@ -239,7 +239,7 @@ def finish_interrupted_commit(meta):
         check(statinfo(root/row['name'])==ready['files'][row['name']],'File changed after verification')
     statefile(directory/'complete.json',ready)
     return True
-def run(back=False):
+def run(back=False,*,repair_id=None):
     meta=audit();quiet()
     if not back and finish_interrupted_commit(meta):return
     directory=vault/('undo' if back else 'write')
@@ -270,7 +270,9 @@ def run(back=False):
         name=row['name']
         p=load(row)
         if ready['active']==name:continue
-        check(statinfo(root/name)==(ready['files'][name] if name in ready['files'] else validated['files'][name]),'file changed: '+name)
+        if not back and ready.get('repairing') and ready['repairing'][0]==name:continue
+        previous=ready.get('repaired',{}).get(name,validated['files'][name])
+        check(statinfo(root/name)==ready['files'].get(name,previous),'file changed: '+name)
     # Recompute free space just before writing, also after a long pause.
     growth=protection=0
     for row in order:
@@ -296,12 +298,15 @@ def run(back=False):
     from preflight import check_cache
     check(check_cache(order,back),'missing content')
     if not back:
+        import repair
+        repair.protect_transaction(meta,validated,ready,marker.exists(),repair_id)
         precheck()
         if marker.exists():saved(initial,raw)
         else:
             # A retry before the first mutation may have a refreshed ACF.
             durable(initial,raw)
             statefile(marker,ready)
+        repair.apply(meta,validated,ready,marker,precheck)
     for row in order:
         name=row['name'];file=root/name
         if name in ready['files']:continue
