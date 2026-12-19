@@ -15,7 +15,7 @@ using Map=System.Collections.Generic.Dictionary<string,object>;
 using IOPath=System.IO.Path;
 using ShapePath=System.Windows.Shapes.Path;
 
-[assembly: System.Reflection.AssemblyVersion("2.1.2.0")]
+[assembly: System.Reflection.AssemblyVersion("2.1.3.0")]
 internal sealed class ArkLocal {
     static readonly string Folder=AppDomain.CurrentDomain.BaseDirectory;
     static readonly string Work=IOPath.Combine(Folder,"v2");
@@ -38,10 +38,10 @@ internal sealed class ArkLocal {
     string request, mode="", job="", phase="", approval="", cacheBuild="";
     Map record;
     readonly System.Windows.Threading.DispatcherTimer refresh=new System.Windows.Threading.DispatcherTimer{Interval=TimeSpan.FromSeconds(15)};
-    string diagnostic="ArkPatch v2.1.2\r\nmode=initializing";
+    string diagnostic="ArkPatch v2.1.3\r\nmode=initializing";
     static string DiagnosticText(Map v){
-        var lines=new StringBuilder("ArkPatch v2.1.2\r\n");
-        foreach(string key in new[]{"mode","cacheKind","cacheCount","cacheError","steam","build","target","latest","flags","result","touched","beta","branch","pathRole","pathIssue","manifestIssue","depot"}){
+        var lines=new StringBuilder("ArkPatch v2.1.3\r\n");
+        foreach(string key in new[]{"mode","cacheKind","cacheCount","cacheError","steam","build","target","latest","flags","result","touched","beta","branch","pathRole","pathIssue","manifestIssue","depot","failureCode","failureFile"}){
             string value=S(v,key);
             if(Regex.IsMatch(value,@"\A[a-zA-Z0-9_-]{1,24}\z"))lines.AppendLine(key+"="+value);
         }
@@ -187,7 +187,7 @@ internal sealed class ArkLocal {
             UI<Border>("Bar"+drive).Width=total>0?Math.Min(306,306*free/total):0;
         }
         if(mode=="path" || mode=="branch")Label("Note","可导出脱敏诊断，保留已有恢复材料");
-        else Label("Note",AutoCheck(mode)?"每 15 秒自动复查  ·  上次 "+DateTime.Now.ToString("HH:mm:ss"):mode=="resume"?"写入尚未完成，请保持 Steam 关闭":"仅通过本机 Steam 客户端下载");
+        else Label("Note",mode=="available" && S(v,"title").Contains("校验失败")?"已保留已下载缓存，重新计算会生成新的校验方案":AutoCheck(mode)?"每 15 秒自动复查  ·  上次 "+DateTime.Now.ToString("HH:mm:ss"):mode=="resume"?"写入尚未完成，请保持 Steam 关闭":"仅通过本机 Steam 客户端下载");
         Meter(false);
         ActionButton(mode=="available"?"计算更新方案":mode=="continue"?"继续更新":mode=="resume"?"恢复写入":"重新检查",true);
     }
@@ -202,7 +202,7 @@ internal sealed class ArkLocal {
         UI<Border>("Fill").Width=350*part;
         Label("Rate",(part*100).ToString("0.0")+"%"+(speed>0?"  ·  "+Size(speed)+"/s":""));
         ActionButton(stopping?"等待暂停…":allowPause?"安全暂停":"处理中…",allowPause);
-        if(!stopping)Label("Note",phase=="原地写入" || phase=="整文件回读" || phase=="准备写入" || phase=="写入前复核"?"请勿启动 Steam，也不要关机":"请勿同时在 Steam 里启动游戏或更新");
+        if(!stopping)Label("Note",phase=="退出 Steam"?"若出现确认窗口，请在 Steam 中确认退出，更新器会继续等待":phase=="原地写入" || phase=="整文件回读" || phase=="准备写入" || phase=="写入前复核"?"请勿启动 Steam，也不要关机":"请勿同时在 Steam 里启动游戏或更新");
         if(phase=="写入前复核" || phase=="原地写入"){
             Label("Steam","Steam 已关闭");UI<Ellipse>("Dot").Fill=Paint("#91A7B0");
         }
@@ -305,7 +305,7 @@ internal sealed class ArkLocal {
             }
         }catch(Exception ex){
             Log(ex.ToString());
-            diagnostic="ArkPatch v2.1.2\r\nmode=error\r\n";
+            diagnostic="ArkPatch v2.1.3\r\nmode=error\r\n";
             mode="error";Meter(false);Icon(mode);Label("Title","暂时无法确认状态");
             Label("Detail",ex.Message);Label("Note","请保留恢复材料，查看运行日志");
             ActionButton("重新检查",true);

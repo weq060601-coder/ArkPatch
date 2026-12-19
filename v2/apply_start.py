@@ -1,19 +1,30 @@
 from offline_engine import *
 import winreg
 from steam_blocks import steam,proc,steam_io
+
+def wait_for_steam_exit(timeout=180):
+    started=time.monotonic()
+    last=-1
+    while proc():
+        elapsed=int(time.monotonic()-started)
+        if elapsed>=timeout:
+            raise RuntimeError('Steam 仍在运行。请在 Steam 中确认退出，任务尚未开始写入。')
+        if elapsed==0 or elapsed-last>=2:
+            events.progress('退出 Steam','正在等待 Steam 退出。若出现确认窗口，请在 Steam 中确认退出。',elapsed,timeout,force=True,can_pause=False)
+            last=elapsed
+        time.sleep(.5)
+    quiet()
 def safe_exit():
     if not proc():return
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER,r'Software\Valve\Steam') as key:
         check(int(winreg.QueryValueEx(key,'RunningAppID')[0])==0,'A Steam game is running')
     check(b'"arkascended.exe"' not in subprocess.check_output([str(Path(os.environ['SystemRoot'])/'System32'/'tasklist.exe'),'/FO','CSV','/NH'],creationflags=subprocess.CREATE_NO_WINDOW).lower(),'ARK is running')
     print('Requesting normal Steam shutdown',flush=True)
-    command=subprocess.Popen([str(steam/'steam.exe'),'-shutdown'],cwd=steam,**steam_io())
-    for i in range(55):
-        time.sleep(1)
-        if not proc():
-            time.sleep(2)
-            quiet();return
-    raise RuntimeError('Steam did not exit. No force closing.')
+    si=subprocess.STARTUPINFO()
+    si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    si.wShowWindow=subprocess.SW_HIDE
+    subprocess.Popen([str(steam/'steam.exe'),'-shutdown'],cwd=steam,startupinfo=si,**steam_io())
+    wait_for_steam_exit()
 def start():
     meta=audit()
     if (vault/'write'/'transaction.json').exists() and finish_interrupted_commit(meta):

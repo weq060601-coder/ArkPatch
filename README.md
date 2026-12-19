@@ -11,9 +11,15 @@ A Windows utility for applying eligible **ARK: Survival Ascended** updates in pl
 
 ## 下载便携版
 
-[下载 ArkPatch v2.1.2 Windows x64 便携版](https://github.com/weq060601-coder/ArkPatch/releases/download/v2.1.2/ArkPatch-v2.1.2-win-x64.zip) · [发布说明与 SHA-256 校验文件](https://github.com/weq060601-coder/ArkPatch/releases/tag/v2.1.2)
+[下载 ArkPatch v2.1.3 Windows x64 便携版](https://github.com/weq060601-coder/ArkPatch/releases/download/v2.1.3/ArkPatch-v2.1.3-win-x64.zip) · [发布说明与 SHA-256 校验文件](https://github.com/weq060601-coder/ArkPatch/releases/tag/v2.1.3)
 
 将整个 ZIP 解压到本地目录，双击 **ArkPatch.exe**。请保留同目录的 `runtime` 和 `v2` 文件夹。便携版内置 Python 3.13，使用 Windows 的 .NET Framework 4.8。GitHub 自动提供的 Source code 压缩包仅包含源码。
+
+## v2.1.3 校验和 Steam 退出修复
+
+旧版校验失败时会显示具体的游戏相对文件，并进入「需重新计算」状态。补丁缓存会保留，旧方案和恢复材料会移入任务目录中的失败归档。请先保持 Steam 暂停，再点击「重新计算更新方案」。如果同一个文件仍失败，通常表示文件被模组、其他更新程序或损坏内容改动，需要先处理文件来源。
+
+退出 Steam 时，程序会等待客户端真正关闭。若 Steam 显示确认窗口，请在 Steam 中确认退出，更新器会继续等待，任务不会回到首页要求重新开始。超时只会停止在写入前，不会强制结束 Steam。
 
 ## v2.1.2 路径和分支修复
 
@@ -86,6 +92,7 @@ python -B -E -s -X utf8 .\v2\test_v2.py
 python -B -E -s -X utf8 .\v2\test_offline.py
 python -B -E -s -X utf8 .\v2\test_version_index.py
 python -B -E -s -X utf8 .\v2\test_compatibility.py
+python -B -E -s -X utf8 .\v2\test_incidents.py
 ```
 
 [数据块调度](v2/layout.py) · [本地清单解析](v2/steam_manifest.py) · [客户端传输](v2/steam_blocks.py) · [写入和恢复](v2/offline_engine.py) · [桌面界面](v2/src/Main.cs)

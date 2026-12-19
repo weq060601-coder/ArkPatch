@@ -1,8 +1,8 @@
-# ArkPatch v2.1.2 · Windows x64 预览版
+# ArkPatch v2.1.3 · Windows x64 预览版
 
-**下载 ArkPatch-v2.1.2-win-x64.zip**，完整解压后双击 **ArkPatch.exe**。保留同目录的 runtime 和 v2 文件夹。Windows 需要 .NET Framework 4.8，便携版已包含 Python 3.13.17 和对应的许可文件。
+**下载 ArkPatch-v2.1.3-win-x64.zip**，完整解压后双击 **ArkPatch.exe**。保留同目录的 runtime 和 v2 文件夹。Windows 需要 .NET Framework 4.8，便携版已包含 Python 3.13.17 和对应的许可文件。
 
-## v2.1.2 修复两项兼容性问题
+## v2.1.3 修复两项兼容性问题
 
 - 修复空 BetaKey 和 public 被误判为测试分支的问题。首页、方案计算、下载和写入前统一核对分支。真实测试分支、冲突记录和版本不一致仍会被拦截。
 - 支持通过验证的本地目录联接和路径别名。方舟目录单独迁移后，仍会在原 Steam 库查找安装记录。拒绝网络盘、失效链接和被重定向的待更新文件。
@@ -36,7 +36,7 @@
 在下载目录用 PowerShell 执行下列命令，将输出的 SHA-256 与同页的 SHA256SUMS.txt 比对。
 
 ```powershell
-Get-FileHash -Algorithm SHA256 .\ArkPatch-v2.1.2-win-x64.zip
+Get-FileHash -Algorithm SHA256 .\ArkPatch-v2.1.3-win-x64.zip
 ```
 
 [使用说明](https://github.com/weq060601-coder/ArkPatch/blob/main/使用说明.txt) · [反馈问题](https://github.com/weq060601-coder/ArkPatch/issues)

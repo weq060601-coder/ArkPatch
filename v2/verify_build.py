@@ -1,6 +1,24 @@
 from preflight import *
 import time,sys
 from events import progress
+
+class VerificationError(RuntimeError):
+    def __init__(self, code, name, expected=None, actual=None):
+        self.code=code
+        self.name=name
+        self.expected=expected
+        self.actual=actual
+        if code=='hash':
+            message='旧版文件与 Steam 清单不符：'+name+'。未开始写入，请重新计算更新方案。'
+        elif code=='size':
+            message='旧版文件大小与 Steam 清单不符：'+name+'。未开始写入，请重新计算更新方案。'
+        elif code=='changed':
+            message='校验期间文件发生变化：'+name+'。未开始写入，请关闭占用它的程序后重新计算。'
+        elif code=='unexpected':
+            message='检测到不应存在的文件：'+name+'。未开始写入，请重新计算更新方案。'
+        else:
+            message='旧版文件校验失败：'+name
+        super().__init__(message)
 def statinfo(f):
     if not os.path.lexists(f):return None
     check(f.is_file() and not f.is_symlink() and f.resolve()==f,'path '+str(f))
@@ -17,10 +35,11 @@ def verify(which='old'):
     for row in sorted(meta['files'],key=length,reverse=True):
         p=load(row);r=p[which];file=root/p['name'];before=statinfo(file)
         if r.get('absent'):
-            check(before is None,'同名文件已存在，已停止 '+file.name)
+            if before is not None:raise VerificationError('unexpected',row['name'])
             result['files'][row['name']]=None
             continue
-        check(before is not None and before[0]==r['size'],str(file)+' size mismatch')
+        if before is None:raise VerificationError('size',row['name'],r['size'],None)
+        if before[0]!=r['size']:raise VerificationError('size',row['name'],r['size'],before[0])
         digest=hashlib.sha1()
         with open(file,'rb',buffering=0) as h:
             while block:=h.read(4*1024**2):
@@ -31,8 +50,9 @@ def verify(which='old'):
                 if now-last>25 or (done==1024**3 and last==started):
                     print('read',round(done/1024**3,2),'GiB',round(done/1024**2/(now-started),1),'MiB/s',flush=True)
                     last=now
-        check(statinfo(file)==before,'changed while reading')
-        check(digest.hexdigest()==r['sha'],'hash mismatch '+str(file))
+        if statinfo(file)!=before:raise VerificationError('changed',row['name'])
+        actual=digest.hexdigest()
+        if actual!=r['sha']:raise VerificationError('hash',row['name'],r['sha'],actual)
         print('verified',which,file.name,flush=True)
         result['files'][row['name']]=before
     from offline_engine import statefile

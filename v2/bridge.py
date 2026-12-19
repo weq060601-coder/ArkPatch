@@ -9,7 +9,7 @@ from preflight import check,audit,load,unique
 from project import preview,parts,open_project,jobid,prepare
 from offline_engine import state,statefile,quiet
 from steam_blocks import proc,main as fetch
-from verify_build import verify,statinfo
+from verify_build import verify,statinfo,VerificationError
 from apply_start import start
 from events import emit,progress,Paused,checkpoint
 from version_index import versions, CacheError, sources
@@ -70,7 +70,10 @@ def summary():
     return dict(matching=matches,before=m['build'],after=m['target'],count=len(m['files']),stamp=datetime.fromtimestamp(stamp).strftime('%Y-%m-%d %H:%M'),
         blocks=amounts.get('blocks',0),write=amounts.get('write',0),unpacked=amounts.get('unpacked',0),
         saves=saves,backup=str(v.parent),depots=len(m['depots']),network=amounts.get('network',0))
-def classify(r,armed=False,mid=False):
+def classify(r,armed=False,mid=False,failure=None):
+    if failure:
+        name=failure.get('name','未知文件')
+        return 'available','旧版校验失败，需重新计算','文件 '+name+' 与当前 Steam 旧版清单不一致，未开始写入。请保持 Steam 暂停并重新计算更新方案。'
     if armed and mid:return 'resume','上次写入尚未完成','请保持 Steam 和游戏关闭，继续完成已校验的任务。'
     if r.get('branch')=='invalid':return 'branch','无法确认 Steam 分支','安装记录不完整，请等 Steam 同步后重新检查。'
     if r.get('beta'):return 'branch','检测到非公开分支','请在 Steam 游戏属性中将测试版参与设为「无」，同步后重新检查。'
@@ -129,7 +132,15 @@ def status():
         m=audit()
         mid=(cfg.vault/'write'/'transaction.json').exists()
         if not mid and (r['target'],r['build'])!=(m['target'],m['build']):m=None
-    mode,title,detail=classify(r,bool(m),mid)
+    failure=None
+    marker=cfg.workspace/'verify-error.json'
+    if marker.is_file():
+        try:
+            candidate=state(marker,{})
+            if candidate.get('job')==r['build']+'-'+r['target'] and not mid:
+                failure=candidate
+        except (OSError,ValueError,TypeError):failure=None
+    mode,title,detail=classify(r,bool(m),mid,failure)
     if mode in ('available','continue'):
         mode,title,detail=manifest_status(r,mode,title,detail)
     disks={}
@@ -143,6 +154,8 @@ def status():
     if mode=='current' and report.get('after')==r['build'] and not report.get('matching'):
         mode,title,detail='changed','版本一致，文件有变动','部分文件与更新完成时的大小、时间或标识不同，请先核对文件。'
     ident=jobid(m) if m else r['build']+'-'+r['target']
+    if failure:
+        r.update(failureCode=failure.get('code','unknown'),failureFile=failure.get('name',''))
     return dict(**r,mode=mode,title=title,detail=detail,steam=proc(),backupPath=str(cfg.backups),report=report,disks=disks,job=ident)
 def cache_files():
     rec=latest_report()
@@ -196,7 +209,14 @@ def worker(key):
         fetch()
         checkpoint()
         progress('校验旧版','核对原始文件，请保持 Steam 暂停更新。',force=True)
-        verify()
+        try:
+            verify()
+            marker=cfg.workspace/'verify-error.json'
+            if marker.is_file():marker.unlink()
+        except VerificationError as exc:
+            statefile(cfg.workspace/'verify-error.json',dict(job=jobid(m),code=exc.code,name=exc.name,
+                expected=exc.expected or '',actual=exc.actual or '',time=int(time.time())))
+            raise
     cfg.validate_paths()
     start()
     emit('completed',build=m['target'],count=len(m['files']))
