@@ -2,6 +2,7 @@
 No network login, account access, downloaded code, or third-party modules."""
 import json,re,struct,hashlib,os
 from pathlib import Path
+from settings import APP_ID
 from preflight import check,root,acf,game_file
 
 def number(data,i):
@@ -77,10 +78,19 @@ def compare(a,b,depot):
 def parts():
     a=acf.read_text(encoding='utf-8-sig')
     field=lambda x:re.search(r'"'+x+r'"\s+"(\d+)"',a)[1]
-    check(field('appid')=='2399830' and field('BytesDownloaded')=='0' and field('BytesStaged')=='0','Steam has staged data or app changed')
+    check(field('appid')==APP_ID and field('BytesDownloaded')=='0' and field('BytesStaged')=='0','Steam has staged data or app changed')
     check(field('TargetBuildID') not in ['0',field('buildid')] and int(field('StateFlags'))&2,'No pending patch')
-    deps=re.findall(r'"(\d+)"\s*\{\s*"manifest"\s*"(\d+)"\s*"size"\s*"(\d+)"',a)
-    check(deps and deps[0][0]=='2399831' and sum(int(d[2]) for d in deps)==int(field('SizeOnDisk')),'unexpected depot set')
+    check(int(field('StateFlags')) & 512,'请先在 Steam 下载页暂停本游戏的更新。')
+    check(not re.search(r'"(?:StagedDepots|MountedDepots)"\s*\{\s*"',a),'Steam 已有待处理内容包，请交由 Steam 更新。')
+    shared=re.search(r'"SharedDepots"\s*\{([^{}]*)\}',a)
+    if shared:
+        check(not re.sub(r'"[0-9]+"\s+"228980"','',shared[1]).strip(),'此游戏依赖其他游戏共享的内容包，暂不支持。')
+    installed=re.findall(r'"InstalledDepots"\s*\{((?:[^{}]|\{[^{}]*\})*)\}',a)
+    check(len(installed)==1,'unexpected depot set')
+    dep_pattern=r'"([1-9][0-9]*)"\s*\{\s*"manifest"\s*"([1-9][0-9]*)"\s*"size"\s*"([0-9]+)"[^{}]*\}'
+    deps=re.findall(dep_pattern,installed[0])
+    check(not re.sub(dep_pattern,'',installed[0]).strip(),'unexpected depot set')
+    check(deps and len({d[0] for d in deps})==len(deps) and sum(int(d[2]) for d in deps)==int(field('SizeOnDisk')),'unexpected depot set')
     from version_index import versions
     build,gids=versions()
     check(field('TargetBuildID')==build and 'BetaKey' not in a,'非公开分支或 Steam 版本记录不一致')
@@ -96,5 +106,5 @@ def parts():
         check(new and new.isdigit(),'Steam 缺少当前内容清单')
         if hits:check(len(hits)==1 and hits[0].stem.split('_')[-1]==new,'Steam 增量文件与公开版本不一致')
         depots.append(dict(depot=d,oldId=old,newId=new,oldSize=int(sz)))
-    check(not list((stage/'2399830').glob('**/*')),'Data in Steam staging, do not continue')
-    return dict(game=str(root),build=field('buildid'),target=field('TargetBuildID'),depots=depots,files=[])
+    check(not list((stage/APP_ID).glob('**/*')),'Data in Steam staging, do not continue')
+    return dict(appid=APP_ID,game=str(root),build=field('buildid'),target=field('TargetBuildID'),depots=depots,files=[])

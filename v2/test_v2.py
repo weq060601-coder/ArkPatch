@@ -26,6 +26,7 @@ class Tests(unittest.TestCase):
                         if hasattr(module,k):
                             stack.enter_context(patch.object(module,k,getattr(eng,k)))
                 stack.enter_context(patch.object(ui.cfg,'home',self.path))
+                stack.enter_context(patch.object(ui.cfg,'base',self.path))
                 stack.enter_context(patch.object(ui.cfg,'settings',self.path/'active.json'))
                 stack.enter_context(patch.object(ui,'HERE',self.path))
                 ui.cfg.settings.write_text('{}')
@@ -119,9 +120,9 @@ class Tests(unittest.TestCase):
             escaped = str(other).replace('\\', '\\\\')
             paths.write_text(f'"libraryfolders"\n{{\n\t"path"\t"{escaped}"\n}}', encoding='utf-8')
             manifest = Path('steamapps') / 'appmanifest_2399830.acf'
-            (other / manifest).touch()
-            self.assertEqual(ui.cfg.find_game(client), other / 'steamapps' / 'common' / ui.cfg.GAME)
-            (client / manifest).touch()
+            (other / manifest).write_text('"appid" "2399830" "installdir" "ARK Survival Ascended"')
+            self.assertEqual(ui.cfg.find_game(client), other / 'steamapps' / 'common' / 'ARK Survival Ascended')
+            (client / manifest).write_bytes((other / manifest).read_bytes())
             self.assertIsNone(ui.cfg.find_game(client))
 
     def test_shared_volume(self):

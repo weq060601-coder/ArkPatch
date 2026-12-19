@@ -1,7 +1,7 @@
 """Single-process progress sink. Cancellation is checked only at safe points."""
 import os,sys,time,json
 from pathlib import Path
-from settings import home
+from settings import base as home
 
 class Paused(Exception):pass
 def emit(kind,**fields):

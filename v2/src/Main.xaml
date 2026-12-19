@@ -38,10 +38,12 @@
       <Path Stroke="#40BEAF" StrokeThickness="2.6" StrokeLineJoin="Round" Data="M6,18.6 L18,25 30,18.6"/>
       <Path Stroke="#73AFC6" StrokeThickness="2.6" StrokeLineJoin="Round" Data="M6,24 L18,30.5 30,24"/>
      </Canvas></Viewbox>
-     <TextBlock Text="ArkPatch · 方舟原地更新器" FontWeight="Bold" FontSize="19" Margin="12,0,10,0" VerticalAlignment="Center"/>
-     <Border VerticalAlignment="Center" Background="#E8F1F2" CornerRadius="5" Padding="7,3"><TextBlock Text="v2.1.1" Foreground="#456871" FontFamily="Segoe UI Semibold" FontSize="12"/></Border>
+     <TextBlock Text="ArkPatch · 通用更新器" FontWeight="Bold" FontSize="19" Margin="12,0,10,0" VerticalAlignment="Center"/>
+     <Border VerticalAlignment="Center" Background="#E8F1F2" CornerRadius="5" Padding="7,3"><TextBlock Text="v3 测试版" Foreground="#456871" FontFamily="Segoe UI Semibold" FontSize="12"/></Border>
     </StackPanel>
     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
+     <ComboBox x:Name="Games" Width="208" Height="32" Margin="0,0,5,0" FontSize="13" VerticalContentAlignment="Center" Padding="8,3" ToolTip="选择已安装的 Steam 游戏" IsTextSearchEnabled="True" MaxDropDownHeight="330"/>
+     <Button x:Name="Scan" Content="刷新" Padding="6,5" Margin="0,0,12,0" ToolTip="重新扫描 Steam 游戏库"/>
      <Ellipse x:Name="Dot" Width="8" Height="8" Fill="#91A7B0" Margin="0,0,8,0"/>
      <TextBlock x:Name="Steam" Text="检查 Steam" Style="{StaticResource faint}" VerticalAlignment="Center"/>
      <Border Width="1" Height="17" Background="#DAE4E8" Margin="18,0,7,0"/>
@@ -55,7 +57,7 @@
    <Canvas x:Name="Landscape" Width="814" Height="173" IsHitTestVisible="False" Clip="M15,0 H799 Q814,0 814,15 V158 Q814,173 799,173 H15 Q0,173 0,158 V15 Q0,0 15,0 Z"/>
    <Grid Margin="27,19,27,18">
     <StackPanel>
-     <TextBlock x:Name="Sub" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" Text="ARK: SURVIVAL ASCENDED" Foreground="#93D3CA" FontSize="12"/>
+     <TextBlock x:Name="Sub" FontFamily="Segoe UI Semibold, Microsoft YaHei UI" Text="STEAM   /   正在扫描游戏库" Width="550" TextTrimming="CharacterEllipsis" HorizontalAlignment="Left" Foreground="#93D3CA" FontSize="12"/>
      <StackPanel Orientation="Horizontal" Margin="0,9,0,6">
       <Viewbox Width="30" Height="30" Margin="0,0,11,0"><Canvas Width="32" Height="32">
        <Ellipse x:Name="StatusDisk" Fill="#6DE8CD" Width="32" Height="32"/>
@@ -134,7 +136,7 @@
 <Grid Margin="0,12,0,0">
    <StackPanel Orientation="Horizontal">
     <Border CornerRadius="4" Padding="6,2" Background="#EEF3F6"><TextBlock x:Name="Drivebackup" Text="—" FontSize="13" FontWeight="SemiBold" FontFamily="Consolas" Foreground="#486371"/></Border>
-    <TextBlock Text="存档与恢复" FontSize="13" VerticalAlignment="Center" Margin="9,0,0,0"/>
+    <TextBlock Text="恢复数据" FontSize="13" VerticalAlignment="Center" Margin="9,0,0,0"/>
    </StackPanel>
    <TextBlock x:Name="Freebackup" Text="—" FontSize="14" FontFamily="Segoe UI Semibold" HorizontalAlignment="Right" VerticalAlignment="Center"/>
   </Grid>
@@ -147,7 +149,7 @@
  </Grid>
  <Grid Grid.Row="3" Margin="18,0,20,0" VerticalAlignment="Center">
    <StackPanel Orientation="Horizontal">
-    <Button x:Name="Backups" Content="备份目录" Foreground="#355561"/>
+    <Button x:Name="Backups" Content="恢复目录" Foreground="#355561"/>
     <Button x:Name="Cache" Content="清理下载缓存" Foreground="#355561"/>
     <Button x:Name="Diagnostics" Content="导出诊断" ToolTip="仅保存版本号、缓存类型和状态码，不含账号、路径或日志"/>
     <Button x:Name="Logs" Content="运行日志" Foreground="#355561"/>

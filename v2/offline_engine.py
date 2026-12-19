@@ -10,6 +10,8 @@ from preflight import audit,load,check,cache,root,acf,vault,workspace,index_hash
 from layout import layout
 from verify_build import statinfo
 import events
+from settings import APP_ID
+from functools import lru_cache
 
 def digest(b):return hashlib.sha1(b).hexdigest()
 def durable(path,b):
@@ -25,11 +27,24 @@ def statefile(path,obj):
     durable(path,json.dumps(obj,ensure_ascii=False).encode('utf-8'))
 def state(path,default):
     return json.loads(path.read_bytes()) if path.is_file() else default
-def quiet():
-    # No credential or process memory access.
+@lru_cache(maxsize=1)
+def game_processes():
+    names=set()
+    for folder,dirs,files in os.walk(root):
+        dirs[:]=[d for d in dirs if d.lower() not in ('saved','mods','workshop') and not (Path(folder)/d).is_junction()]
+        names.update(name.casefold() for name in files if name.lower().endswith('.exe'))
+    return names
+
+def ensure_closed(include_steam=True):
+    import csv
     exe=str(Path(os.environ['SystemRoot'])/'System32'/'tasklist.exe')
-    ps=subprocess.check_output([exe,'/FO','CSV','/NH'],creationflags=subprocess.CREATE_NO_WINDOW).lower()
-    check(not any(x in ps for x in [b'"steam.exe"',b'"arkascended.exe"',b'"arkascended_be.exe"']),'Exit Steam and ARK before patching')
+    result=subprocess.check_output([exe,'/FO','CSV','/NH'],creationflags=subprocess.CREATE_NO_WINDOW)
+    running={row[0].casefold() for row in csv.reader(result.decode('oem',errors='replace').splitlines()) if row}
+    check(not (include_steam and 'steam.exe' in running),'Exit Steam before patching')
+    check(not running.intersection(game_processes()),'A Steam game is running')
+
+def quiet():
+    ensure_closed()
 @contextmanager
 def ordered_handle(path):
     k=ctypes.WinDLL('kernel32',use_last_error=True)
@@ -169,9 +184,12 @@ def change_presence(path,p,back,progress,fetch,guard,prior):
     check_build(path,target)
 
 def inspect_old(meta,raw):
+    check(meta.get('appid')==APP_ID and meta.get('game')==str(root),'恢复任务与游戏不匹配')
     text=raw.decode('utf-8-sig')
-    for k,v in [('appid','2399830'),('buildid',meta['build']),('TargetBuildID',meta['target']),('BytesDownloaded',0),('BytesStaged',0)]:
+    for k,v in [('appid',APP_ID),('buildid',meta['build']),('TargetBuildID',meta['target']),('BytesDownloaded',0),('BytesStaged',0)]:
         check(re.search(r'"'+k+r'"\s+"'+str(v)+r'"',text),'Steam state changed: '+k)
+    flags=re.search(r'"StateFlags"\s+"(\d+)"',text)
+    check(flags and int(flags[1])&514==514 and 'BetaKey' not in text,'Steam state changed: pause or branch')
     for d in meta['depots']:
         check(re.search(r'"'+str(d['depot'])+r'"\s*\{\s*"manifest"\s+"'+d['oldId']+r'"',text),'old manifest change')
 def newacf(meta,raw):
@@ -189,10 +207,10 @@ def newacf(meta,raw):
         check(n==1,'field '+k)
     return re.sub(r'(?m)^[ \t]*"SingleFileUpdateMode"[ \t]+"\d+"\r?\n','',text).encode('utf-8')
 def manifest(meta,direction):
-    return vault/('appmanifest_2399830.'+direction+'.acf')
+    return vault/(f'appmanifest_{APP_ID}.'+direction+'.acf')
 def park(meta,back):
     folder=acf.parent/'downloading'
-    store=acf.parent.parent/('ArkPatch-staging-'+meta['target'])
+    store=acf.parent.parent/('ArkPatch-staging-'+APP_ID+'-'+meta['target'])
     check(store.resolve()==store and folder.resolve()==folder,'staging root')
     store.mkdir(exist_ok=True)
     for d in meta['depots']:
@@ -202,11 +220,11 @@ def park(meta,back):
         if f.exists():
             check(not q.exists() and not f.is_symlink(),'staging conflict')
             f.rename(q)
-    sub=folder/'2399830'
+    sub=folder/APP_ID
     if not back and sub.is_dir():
         check(not list(sub.iterdir()),'Steam has staged other data')
-        if not (store/'2399830').exists():sub.rename(store/'2399830')
-    if back and not sub.exists() and (store/'2399830').exists():(store/'2399830').rename(sub)
+        if not (store/APP_ID).exists():sub.rename(store/APP_ID)
+    if back and not sub.exists() and (store/APP_ID).exists():(store/APP_ID).rename(sub)
 def finish_interrupted_commit(meta):
     # A crash after atomically saving the ACF but before recording completion.
     directory=vault/'write'

@@ -2,7 +2,7 @@
 from pathlib import Path
 import hashlib, json, os, re
 from collections import defaultdict
-from settings import root,acf,workspace,vault,cache,index_hash
+from settings import APP_ID,ARK,root,acf,workspace,vault,cache,index_hash
 
 def check(ok,label):
     if not ok: raise RuntimeError(label)
@@ -10,15 +10,18 @@ def audit():
     data=(vault/'index.json').read_bytes()
     check(hashlib.sha256(data).hexdigest()==index_hash,'index mismatch')
     m=json.loads(data)
+    check(m.get('appid')==APP_ID and m.get('game')==str(root),'任务与当前游戏不匹配')
     check(m['files'] and len({r['name'].lower() for r in m['files']})==len(m['files']),'无效的更新计划')
     check(all(re.fullmatch(r'plan-\d+\.json',r['filename']) for r in m['files']),'计划路径无效')
     return m
 def game_file(name):
     parts=name.split('\\')
-    check((parts[0] in ('ShooterGame','Engine') and len(parts)>1) or
+    check(APP_ID!=ARK or (parts[0] in ('ShooterGame','Engine') and len(parts)>1) or
           re.fullmatch(r'Manifest_[A-Za-z0-9_]+[.]txt',name),'Unexpected content: '+name)
+    check(not Path(name).is_absolute() and '/' not in name and ':' not in name,'安装路径无效')
+    check(Path(name).suffix.lower() not in ('.sav','.save','.ark','.arkprofile'),'跳过可能的存档文件 '+name)
     check(all(part and part==part.rstrip(' .') and not os.path.isreserved(part) and
-              part.casefold() not in {'saved','save backups','mods','localprofiles','savedarkslocal'} for part in parts),
+              part.casefold() not in {'saved','save','saves','savegames','save backups','userdata','workshop','mods','localprofiles','savedarkslocal'} for part in parts),
           '不允许写入此目录 '+name)
     f=root/name
     check(f.is_relative_to(root) and f.resolve()==f and not f.is_symlink() and not f.is_junction(),'path '+name)

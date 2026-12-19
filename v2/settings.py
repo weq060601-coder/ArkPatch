@@ -5,10 +5,14 @@ import re
 import winreg
 from pathlib import Path
 
-APP_ID = "2399830"
-GAME = "ARK Survival Ascended"
-home = Path(os.environ["LOCALAPPDATA"]) / "ArkPatch"
-backups = Path(os.environ.get("ARKPATCH_BACKUPS") or home / "Backups")
+ARK = "2399830"
+APP_ID = os.environ.get("ARKPATCH_APPID", ARK)
+if not re.fullmatch('[1-9][0-9]{0,9}', APP_ID) or int(APP_ID)>4294967295:
+    raise ValueError('无效的 Steam App ID')
+base = Path(os.environ["LOCALAPPDATA"]) / "ArkPatch" / "UniversalPreview"
+home = base / APP_ID
+backup_base = Path(os.environ["ARKPATCH_BACKUPS"]) / "UniversalPreview" if os.environ.get("ARKPATCH_BACKUPS") else base / "Backups"
+backups = backup_base / APP_ID
 settings = home / "active.json"
 
 
@@ -23,8 +27,7 @@ def client_path():
     return Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Steam"
 
 
-def find_game(client):
-    """Return the unique local library containing ARK. Refuse ambiguous installs."""
+def libraries_for(client):
     libraries = {client}
     folders = client / "steamapps" / "libraryfolders.vdf"
     if folders.is_file():
@@ -32,27 +35,83 @@ def find_game(client):
             path = Path(value.replace("\\\\", "\\"))
             if re.fullmatch(r"[a-zA-Z]:", path.drive) and path.is_absolute():
                 libraries.add(path)
-    candidates = [directory / "steamapps" for directory in libraries
-                  if (directory / "steamapps" / f"appmanifest_{APP_ID}.acf").is_file()]
-    # Keep imports usable for the isolated tests on machines without Steam.
-    if len(candidates) != 1:
+    return sorted(libraries)
+
+
+def entry(file):
+    match = re.fullmatch(r'appmanifest_([1-9][0-9]{0,9})\.acf', file.name, re.I)
+    if not match or int(match[1])>4294967295 or file.is_symlink() or file.stat().st_nlink!=1:
         return None
-    return candidates[0] / "common" / GAME
+    text = file.read_text(encoding='utf-8-sig')
+    def field(name):
+        values = re.findall(r'"'+name+r'"\s+"([^"\r\n]*)"', text, re.I)
+        return values[0] if len(values)==1 else ''
+    app, folder = field('appid'), field('installdir')
+    if (app!=match[1] or not folder or folder in ('.','..') or folder!=folder.rstrip(' .')
+            or os.path.isreserved(folder) or any(x in folder for x in '/\\:')):
+        return None
+    path = file.parent/'common'/folder
+    if path.resolve()!=path or file.resolve()!=file:
+        return None
+    title = ''.join(c for c in (field('name') or folder) if c.isprintable())[:120]
+    return app, path, title, bool(int(field('StateFlags') or '0') & 2)
+
+
+def installations(client):
+    for lib in libraries_for(client):
+        for file in (lib/'steamapps').glob('appmanifest_*.acf'):
+            try:
+                row=entry(file)
+                if row:yield row
+            except (OSError, ValueError):
+                continue
+
+
+def catalog(client):
+    rows=list(installations(client))
+    from collections import Counter
+    ids=Counter(row[0] for row in rows)
+    roots=Counter(row[1] for row in rows)
+    games={}
+    for app,path,title,pending in sorted(rows,key=lambda row:(not row[3],row[2].casefold())):
+        if app=='228980' or ids[app]!=1 or roots[path]!=1 or not path.is_dir():continue
+        games[app]=title
+    return games
+
+
+def find_game(client):
+    rows=list(installations(client))
+    paths=[p for app,p,_,_ in rows if app==APP_ID and app!='228980']
+    if len(paths)!=1 or sum(p==paths[0] for _,p,_,_ in rows)!=1:return None
+    return paths[0]
+
+
+def interrupted():
+    # A paused write must finish before Steam can run for another title.
+    for file in base.glob('[0-9]*/active.json'):
+        app=file.parent.name
+        if not app.isdecimal():continue
+        info=json.loads(file.read_bytes())
+        if not re.fullmatch('[0-9]+-[0-9]+',info['job']):raise RuntimeError('任务记录异常')
+        folder=Path(info['backups'])/('Patch-'+info['job'])/'recovery'/'write'
+        if not (folder.parent/'index.json').is_file():raise RuntimeError('请检查恢复目录，App ID '+app)
+        if (folder/'transaction.json').exists() and not (folder/'complete.json').exists():return app
+    return ''
 
 
 def validate_paths():
     if installation is None:
-        raise RuntimeError("未找到唯一的方舟安装记录。请先用 Steam 安装游戏，并检查库目录。")
+        raise RuntimeError("游戏未安装、重复安装或与其他应用共用目录。")
     for folder in (root, home, backups, steam):
         if not re.fullmatch(r"[A-Za-z]:", folder.drive) or not folder.is_absolute() or folder.resolve() != folder:
             raise RuntimeError("仅支持无链接的本地绝对路径。")
     if not (steam / "steam.exe").is_file() or not root.is_dir() or not acf.is_file():
-        raise RuntimeError("Steam 或方舟安装目录不完整。")
+        raise RuntimeError("Steam 或游戏安装目录不完整。")
     if any(p.is_relative_to(acf.parent) for p in (backups, home)):
         raise RuntimeError("备份和缓存必须位于 Steam 游戏库之外。")
-    if (not re.search(r'(?i)"installdir"\s+"ARK Survival Ascended"', acf.read_text(encoding="utf-8-sig"))
-            or acf.resolve() != acf or acf.stat().st_nlink != 1):
+    if find_game(steam)!=root or not root.is_dir():
         raise RuntimeError("Steam 安装路径不匹配，请核对游戏库。")
+    if config_error:raise RuntimeError(config_error)
 
 
 def configured():
@@ -61,14 +120,19 @@ def configured():
     s = json.loads(settings.read_bytes())
     if not re.fullmatch(r"[0-9]+-[0-9]+", s["job"]) or not re.fullmatch("[0-9a-f]{64}", s["hash"]):
         raise RuntimeError("Invalid project")
-    if s.get("game") != str(root) or s.get("backups") != str(backups):
+    if s.get("appid")!=APP_ID or s.get("game") != str(root) or s.get("backups") != str(backups):
         raise RuntimeError("游戏或备份路径已变化，请核对上次的任务记录。")
     return home / s["job"], backups / ("Patch-" + s["job"]) / "recovery", s["hash"]
 
 
 steam = client_path()
 installation = find_game(steam)
-root = installation or steam / "steamapps" / "common" / GAME
+root = installation or steam / "steamapps" / "common" / ("missing-"+APP_ID)
 acf = root.parents[1] / f"appmanifest_{APP_ID}.acf"
-workspace, vault, index_hash = configured()
+config_error=''
+try:
+    workspace, vault, index_hash = configured()
+except (ValueError,RuntimeError,KeyError,TypeError,OSError):
+    config_error='无法核对当前游戏的任务记录，请检查恢复盘和游戏路径。'
+    workspace, vault, index_hash = home/'invalid',backups/'invalid',''
 cache = workspace / "patch-cache"

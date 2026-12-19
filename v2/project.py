@@ -1,6 +1,7 @@
-"""Generate an ARK job only from an unstarted, Steam-cached update."""
+"""Generate a game update job only from an unstarted, Steam-cached update."""
 import os,sys,time,json,re,hashlib,shutil
 from pathlib import Path
+import settings as cfg
 from settings import home,backups,settings,acf,root
 from steam_manifest import parts,read_manifest,compare
 from steam_blocks import steam
@@ -63,7 +64,7 @@ def required_volumes(locations):
 def preview(meta):
     added={};removed={};extra=total=protect=0;seen=set()
     created=deleted=0
-    savebytes=sum(item.stat().st_size for sub in ('Config','SavedArksLocal','SaveGames','LocalProfiles')
+    savebytes=0 if cfg.APP_ID!=cfg.ARK else sum(item.stat().st_size for sub in ('Config','SavedArksLocal','SaveGames','LocalProfiles')
         for item in (root/'ShooterGame'/'Saved'/sub).rglob('*') if item.is_file())
     work,v=open_project(meta)
     for p in generate(meta):
@@ -103,7 +104,7 @@ def prepare(meta):
     work,v=open_project(meta)
     check(not (v/'write'/'transaction.json').exists(),'已有写入进度，不能重建此任务')
     for folder in (work,v):folder.mkdir(exist_ok=True,parents=True)
-    snap_saves(v.parent/('saves-'+time.strftime('%Y%m%d-%H%M%S')+'-'+str(time.time_ns()%10000000)))
+    if cfg.APP_ID==cfg.ARK:snap_saves(v.parent/('saves-'+time.strftime('%Y%m%d-%H%M%S')+'-'+str(time.time_ns()%10000000)))
     for d in meta['depots']:
         for k in ('oldId','newId'):
             name=str(d['depot'])+'_'+d[k]+'.manifest'
@@ -128,6 +129,6 @@ def prepare(meta):
     content=json.dumps(meta,ensure_ascii=False).encode('utf-8')
     saved(v/'index.json',content)
     check(not (v/'write'/'transaction.json').exists(),'任务状态变更')
-    statefile(settings,{'job':jobid(meta),'hash':hashlib.sha256(content).hexdigest(),
+    statefile(settings,{'appid':cfg.APP_ID,'job':jobid(meta),'hash':hashlib.sha256(content).hexdigest(),
                         'game':str(root),'backups':str(backups)})
     print('恢复数据保存在',v)

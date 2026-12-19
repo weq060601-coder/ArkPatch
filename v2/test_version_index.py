@@ -23,9 +23,9 @@ def encode_node(children, keys):
     out.append(8)
     return bytes(out)
 
-def fixture(app=2399830,build='27411781',gid='8528773179250149944'):
+def fixture(app=2399830,build='27411781',gid='8528773179250149944',depot=None):
     depots=[('branches',[('public',[('buildid',build)])]),
-            (str(app+1),[('manifests',[('public',[('gid',gid)])])])]
+            (str(depot or app+1),[('manifests',[('public',[('gid',gid)])])])]
     tree=[('appinfo',[('appid',app),('depots',depots)])]
     names=[]
     def collect(node):
@@ -38,8 +38,8 @@ def fixture(app=2399830,build='27411781',gid='8528773179250149944'):
     strings=b'\0'.join(keys)+b'\0'
     return keys,block,strings
 
-def shard_bytes(app=2399830,build='27411781',gid='8528773179250149944'):
-    keys,block,strings=fixture(app,build,gid)
+def shard_bytes(app=2399830,build='27411781',gid='8528773179250149944',depot=None):
+    keys,block,strings=fixture(app,build,gid,depot)
     shard=0xcd
     record=struct.pack('<III',app,0,20+len(block))+bytes(68)
     checksum=zlib.crc32(strings,zlib.crc32(record))
@@ -110,7 +110,7 @@ class VersionIndexTests(unittest.TestCase):
             "InstalledDepots" { "2399831" { "manifest" "101" "size" "80" } }'''
             acf.write_text(base)
             with (patch.object(vi,'steam',root), patch.object(sm,'acf',acf),
-                  patch.multiple(ui.cfg,steam=root,acf=acf,settings=root/'active.json',root=root,home=root,backups=root),
+                  patch.multiple(ui.cfg,steam=root,acf=acf,settings=root/'active.json',root=root,home=root,base=root,backups=root),
                   patch.object(ui,'proc',return_value=True),patch.object(ui,'prepare') as prepare):
                 self.assertEqual(ui.status()['cacheError'],'missing')
                 folder=root/'appcache'/'appinfo';folder.mkdir(parents=True)

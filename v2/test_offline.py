@@ -35,7 +35,7 @@ def isolate(path,exercise=None):
         file.parent.mkdir(exist_ok=True,parents=True)
         file.write_bytes(b''.join(old))
         files[name]=(d,dict(old=create(old),target=create(new)))
-    meta={'build':'111','target':'222','files':[],'depots':[]}
+    meta={'appid':'2399830','game':str(game),'build':'111','target':'222','files':[],'depots':[]}
     size=0
     for i,(name,(d,p)) in enumerate(files.items()):
         a,b=p['old'],p['target']

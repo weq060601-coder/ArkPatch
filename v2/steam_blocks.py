@@ -3,12 +3,12 @@ import os,sys,subprocess,time,hashlib,shutil,re
 from pathlib import Path
 from events import progress,checkpoint
 from preflight import audit,load,unique,cache,check,acf
-from settings import steam
+from settings import steam, APP_ID
 out=steam/'steamapps'/'content'
 def steam_io():
     # The client's lifetime is independent of the UI and its pipes.
     return dict(stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
-        creationflags=subprocess.CREATE_NO_WINDOW,env={k:v for k,v in os.environ.items() if k!='ARK_LOCAL_REQUEST'})
+        creationflags=subprocess.CREATE_NO_WINDOW,env={k:v for k,v in os.environ.items() if k not in ('ARK_LOCAL_REQUEST','ARKPATCH_APPID')})
 def dispatch(batch):
     # The running client raises its main window for a bare command line,
     # even with -silent. Put the empty Steam URL BEFORE all +commands.
@@ -17,7 +17,7 @@ def dispatch(batch):
     args=[str(steam/'steam.exe'),'-ifrunning','-silent','-url','steam://']
     for depot,h in batch:
         check(re.fullmatch('[0-9]+',depot) and re.fullmatch('[a-f0-9]{40}',h),'invalid block request')
-        args.extend(['+download_chunk','2399830',depot,h])
+        args.extend(['+download_chunk',APP_ID,depot,h])
     si=subprocess.STARTUPINFO()
     si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
     si.wShowWindow=subprocess.SW_HIDE
@@ -42,7 +42,7 @@ def main():
         if valid(f,size,h):continue
         depot=f.name.split('-')[0]
         check(depot in {str(d['depot']) for d in meta['depots']} and re.fullmatch('[a-f0-9]{40}',h),'unknown block')
-        src=out/f'2399830_{depot}_{h}.chunk'
+        src=out/f'{APP_ID}_{depot}_{h}.chunk'
         check(src.resolve()==src and not src.is_symlink() and (not src.exists() or src.stat().st_nlink==1),'Steam 返回路径异常')
         todo[src]=(f,depot,h,size)
     total=len(needed)
@@ -78,7 +78,7 @@ def main():
             if pending and len(active)<=7:
                 check(proc(),'Steam has exited')
                 cur=acf.read_text(encoding='utf-8-sig')
-                check(all(re.search(r'"'+k+r'"\s+"'+str(v)+r'"',cur) for k,v in [('buildid',meta['build']),('TargetBuildID',meta['target']),('BytesStaged',0),('BytesDownloaded',0)]),'Steam state changed')
+                check(all(re.search(r'"'+k+r'"\s+"'+str(v)+r'"',cur) for k,v in [('appid',APP_ID),('buildid',meta['build']),('TargetBuildID',meta['target']),('BytesStaged',0),('BytesDownloaded',0)]),'Steam state changed')
                 batch=[]
                 for src in pending[:9]:
                     f,depot,h,n=todo[src]

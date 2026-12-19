@@ -2,7 +2,7 @@
 import hashlib
 import struct
 import zlib
-from settings import steam
+from settings import steam, APP_ID
 
 HEADER = struct.Struct('<11I')
 ENTRY_SIZE = 80
@@ -59,7 +59,7 @@ def _shard(path, app_id):
             return _decode(block, keys[:-1], app_id)
     return None
 
-def versions(app_id=2399830):
+def versions(app_id=int(APP_ID)):
     try:
         kind, paths = sources()
     except OSError as exc:

@@ -23,7 +23,7 @@ def raw_status():
     def get(k):
         m=re.search(r'"'+k+r'"\s+"(\d+)"',text)
         return m[1] if m else '0'
-    check(get('appid')=='2399830','没有找到《方舟》的 Steam 安装记录。')
+    check(get('appid')==cfg.APP_ID,'没有找到游戏的 Steam 安装记录。')
     installed=get('buildid');target=get('TargetBuildID')
     latest='';error='';kind='unknown';count=0
     try:
@@ -32,7 +32,7 @@ def raw_status():
     except CacheError as e:error=e.code
     except OSError:error='busy'
     except (ValueError,KeyError,IndexError,struct.error):error='invalid'
-    return dict(cacheKind=kind,cacheCount=count,cacheError=error,beta='"BetaKey"' in text,build=installed,target=target,latest=latest,flags=int(get('StateFlags')),result=get('UpdateResult'),
+    return dict(appid=cfg.APP_ID,cacheKind=kind,cacheCount=count,cacheError=error,beta='"BetaKey"' in text,build=installed,target=target,latest=latest,flags=int(get('StateFlags')),result=get('UpdateResult'),
                 download=int(get('BytesToDownload')),touched=bool(int(get('BytesStaged')) or int(get('BytesDownloaded'))))
 def valid_complete(v,expected):
     done=v/'write'/'complete.json'
@@ -75,10 +75,10 @@ def classify(r,armed=False,mid=False):
         return 'waiting','Steam 已开始处理更新','已有下载或暂存数据，请在 Steam 中继续，勿同时写入。'
     if not r['latest']:
         issue=r.get('cacheError') or 'absent'
-        title={'missing':'缺少 Steam 版本缓存','absent':'等待方舟公开版信息','format':'无法识别 Steam 缓存',
+        title={'missing':'缺少 Steam 版本缓存','absent':'等待游戏公开版信息','format':'无法识别 Steam 缓存',
                'busy':'暂时无法读取版本缓存','invalid':'版本缓存校验失败'}[issue]
         return 'unknown',title,str(CacheError(issue))
-    if r['flags']==4 and r['target'] in ('0',r['build']) and r['result']=='0' and not r.get('download'):
+    if r['flags']==4 and r['target'] in ('0',r['build']) and r['result']=='0':
         if r['latest']==r['build']:return 'current','已是最新版本','已与 Steam 本地版本记录核对，可以启动游戏。'
     if r['flags'] & 2 and r['target'] not in ('0',r['build']):
         if r['latest']!=r['target']:
@@ -86,7 +86,7 @@ def classify(r,armed=False,mid=False):
         if armed:return 'continue','上次任务可以继续','将重新核对已缓存的数据块，保留校验通过的内容。'
         return 'available','发现可用更新','先计算缺少的数据块和各盘空间，确认后才开始下载。'
     if r['target'] in ('0',r['build']):
-        return 'pending','Steam 尚未指定更新目标','请在 Steam 下载页检查方舟更新，获取清单后保持暂停。'
+        return 'pending','Steam 尚未指定更新目标','请在 Steam 下载页检查游戏更新，获取清单后保持暂停。'
     return 'pending','等待 Steam 更新状态','请检查 Steam 下载队列，待状态同步后再试。'
 
 def manifest_status(r,mode,title,detail):
@@ -202,7 +202,7 @@ def require_safe():
         check(int(winreg.QueryValueEx(key,'RunningAppID')[0])==0,'检测到正在运行的游戏，请先保存并退出游戏。')
 def plan_id(meta,result):
     # A confirmation applies only to the exact versions, depots and storage quote shown.
-    data=[jobid(meta),content_ids(meta),result]
+    data=[cfg.APP_ID,str(cfg.root),jobid(meta),content_ids(meta),result]
     return hashlib.sha256(json.dumps(data,sort_keys=True,separators=(',',':')).encode()).hexdigest()
 def execute(action,key='',approved=''):
     if action=='status':
@@ -230,7 +230,7 @@ def execute(action,key='',approved=''):
         result['network']=now['download']
         if action=='plan':
             emit('plan',approval=plan_id(meta,result),**result);return
-        check(approved==plan_id(meta,result),'内容清单、存档大小或空间估算已改变。请重新计算并确认。')
+        check(approved==plan_id(meta,result),'游戏、内容清单或空间估算已改变。请重新计算并确认。')
         checkpoint()
         require_safe()
         current=parts()
@@ -243,18 +243,25 @@ def execute(action,key='',approved=''):
 from contextlib import contextmanager
 @contextmanager
 def locked(name):
-    with (cfg.home/name).open('a+b') as lock:
+    with (cfg.base/name).open('a+b') as lock:
         lock.seek(0)
         try:msvcrt.locking(lock.fileno(),msvcrt.LK_NBLCK,1)
         except OSError:raise RuntimeError('补丁器已有任务在运行，请不要重复启动。')
         yield
 def friendly(msg):
-    pairs={'Steam has exited':'Steam 已退出，请重新登录客户端后继续。','low cache space':'缓存盘可用空间不足，已保留已下载的内容。','low space':'磁盘空间不足，已停止写入。','invalid block':'补丁块或恢复块校验失败，请保留恢复目录。','bad protection':'重叠区备份校验失败，请保留恢复目录。','file changed':'文件与上次校验时不一致，请保留恢复目录。','ARK is running':'请先退出方舟。','Steam has staged':'Steam 已暂存数据或安装记录发生改变。','unsupported Steam manifest':'不支持当前清单格式。','File missing':'旧版文件缺失或有链接，已停止。','Local size':'游戏文件长度与旧版不符，已停止。','Data in Steam':'检测到 Steam 正在暂存更新，请不要同时操作。','Steam state changed':'Steam 的更新状态已变化，已暂停。','Exit Steam':'请先退出 Steam 和方舟，保留恢复目录后再继续。','A Steam game':'请先保存并退出正在运行的游戏。','Steam did not exit':'Steam 未能正常退出，未强制结束。','hash mismatch':'旧版文件与清单不符，未开始写入。','missing content':'缓存不完整，已停止写入。','readback ':'新版文件校验失败，请保留恢复目录。','bad source':'来源数据校验失败，请暂时不要启动游戏。','No pending':'没有待处理更新。'}
+    pairs={'Steam has exited':'Steam 已退出，请重新登录客户端后继续。','low cache space':'缓存盘可用空间不足，已保留已下载的内容。','low space':'磁盘空间不足，已停止写入。','invalid block':'补丁块或恢复块校验失败，请保留恢复目录。','bad protection':'重叠区备份校验失败，请保留恢复目录。','file changed':'文件与上次校验时不一致，请保留恢复目录。','Steam has staged':'Steam 已暂存数据或安装记录发生改变。','unsupported Steam manifest':'不支持当前清单格式。','File missing':'旧版文件缺失或有链接，已停止。','Local size':'游戏文件长度与旧版不符，已停止。','Data in Steam':'检测到 Steam 正在暂存更新，请不要同时操作。','Steam state changed':'Steam 的更新状态已变化，已暂停。','Exit Steam':'请先退出 Steam 和游戏，保留恢复目录后再继续。','A Steam game':'请先保存并退出正在运行的游戏。','Steam did not exit':'Steam 未能正常退出，未强制结束。','hash mismatch':'旧版文件与清单不符，未开始写入。','missing content':'缓存不完整，已停止写入。','readback ':'新版文件校验失败，请保留恢复目录。','bad source':'来源数据校验失败，请暂时不要启动游戏。','No pending':'没有待处理更新。'}
     return next((w for prefix,w in pairs.items() if msg.startswith(prefix)),msg)
 if __name__=='__main__':
     lock=ctypes.windll.kernel32.SetThreadExecutionState
     try:
+        if sys.argv[1]=='catalog':
+            games=cfg.catalog(cfg.steam)
+            pending=cfg.interrupted()
+            check(not pending or pending in games,'有未完成写入，请保持 Steam 关闭并检查游戏目录。App ID '+pending)
+            emit('catalog',games=games,pending=pending,selected=pending or next(iter(games),''))
+            sys.exit(0)
         cfg.validate_paths()
+        check(cfg.interrupted() in ('',cfg.APP_ID),'另一个游戏有未完成写入，请先完成恢复。')
         if sys.argv[1]!='status':
             cfg.home.mkdir(exist_ok=True,parents=True)
             lock(0x80000001)
@@ -267,4 +274,4 @@ if __name__=='__main__':
         print(traceback.format_exc(),flush=True)
         emit('error',message=err or type(e).__name__);sys.exit(1)
     finally:
-        if sys.argv[1]!='status':lock(0x80000000)
+        if sys.argv[1] not in ('status','catalog'):lock(0x80000000)
