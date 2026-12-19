@@ -1,6 +1,6 @@
 # ArkPatch · Steam 通用原地更新器
 
-**独立测试分支 test/universal-updater · v3.0.0-preview.2**
+**独立测试分支 test/universal-updater · v3.0.0-preview.3**
 
 从 Steam 游戏库选择已安装游戏，计算差量，复用现有文件内的旧数据块，通过本机 Steam 下载缺少的块。确认后执行原地更新，回读校验完成后才提交该游戏的安装记录。
 
@@ -8,7 +8,11 @@
 
 ![通用更新器界面，红色沙漠示例使用合成数据](v2/src/preview.png)
 
+[下载通用版 Windows x64 便携包](https://github.com/weq060601-coder/ArkPatch/releases/download/v3.0.0-preview.3/ArkPatch-v3.0.0-preview.3-win-x64.zip) · [预发布说明及校验文件](https://github.com/weq060601-coder/ArkPatch/releases/tag/v3.0.0-preview.3)
+
 ## 使用和限制
+
+Preview 3 已同步方舟版 v2.1.2 的两项兼容性修复。Steam 公开分支允许缺少 BetaKey、空值或 public。支持可验证的本地目录联接和别名，保留原游戏库的安装记录位置。无法确认目录指向或检测到游戏内文件重定向时停止。
 
 参见[使用说明](使用说明.txt)。仅适用于独立本地目录、公开分支、更新已暂停且尚未写入或下载、新旧内容清单完备的游戏。按 App ID 分离恢复记录和下载缓存。重叠目录、非通用运行库的跨游戏共享内容包、需要新增或移除整个内容包的更新不在支持范围内。测试版没有为每款游戏识别存档位置。
 
@@ -25,6 +29,7 @@ python -B -X utf8 v2/test_universal.py
 python -B -X utf8 v2/test_offline.py
 python -B -X utf8 v2/test_v2.py
 python -B -X utf8 v2/test_version_index.py
+python -B -X utf8 v2/test_compatibility.py
 ~~~
 
 ## 致谢与授权

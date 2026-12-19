@@ -3,8 +3,9 @@ import os,sys,subprocess,time,hashlib,shutil,re
 from pathlib import Path
 from events import progress,checkpoint
 from preflight import audit,load,unique,cache,check,acf
-from settings import steam, APP_ID
-out=steam/'steamapps'/'content'
+from settings import steam, APP_ID, client_apps
+from steam_manifest import require_public
+out=client_apps/'content'
 def steam_io():
     # The client's lifetime is independent of the UI and its pipes.
     return dict(stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
@@ -78,6 +79,7 @@ def main():
             if pending and len(active)<=7:
                 check(proc(),'Steam has exited')
                 cur=acf.read_text(encoding='utf-8-sig')
+                require_public(cur)
                 check(all(re.search(r'"'+k+r'"\s+"'+str(v)+r'"',cur) for k,v in [('appid',APP_ID),('buildid',meta['build']),('TargetBuildID',meta['target']),('BytesStaged',0),('BytesDownloaded',0)]),'Steam state changed')
                 batch=[]
                 for src in pending[:9]:

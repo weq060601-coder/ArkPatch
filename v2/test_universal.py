@@ -89,6 +89,7 @@ class MultiGame(unittest.TestCase):
             text+='"InstalledDepots" { "'+str(main)+'" { "manifest" "101" "size" "8195" } '
             if crimson:text+='"3321463" { "manifest" "301" "size" "4" } '
             text+='}\n"SharedDepots" { "228989" "228980" }\n}' if crimson else '}\n}'
+            text+=' "UserConfig" { "BetaKey" "" } "MountedConfig" { "BetaKey" "PUBLIC" }'
             acf.write_text(text)
             original=acf.read_bytes()
             with (patch.dict(os.environ,LOCALAPPDATA=tmp,ARKPATCH_APPID=app,ARKPATCH_BACKUPS=str(client.parent/'recovery')),
@@ -160,6 +161,10 @@ class MultiGame(unittest.TestCase):
                         self.assertEqual((cmd,appid,dep),('+download_chunk',app,str(main)))
                         (blocks.out/f'{appid}_{dep}_{digest}.chunk').write_bytes(payload.pop(digest))
                 with patch.object(blocks,'proc',return_value=True),patch.object(blocks.subprocess,'run',side_effect=send):
+                    acf.write_text(text+' "BetaKey" "experimental"')
+                    with self.assertRaisesRegex(RuntimeError,'公开分支'):blocks.main()
+                    self.assertEqual(len(payload),2)
+                    acf.write_bytes(original)
                     blocks.main()
                 self.assertFalse(payload)
                 vb.verify()

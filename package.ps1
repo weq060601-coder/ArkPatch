@@ -1,6 +1,6 @@
 ﻿# Build a Windows x64 portable archive with a pinned Python embeddable runtime.
 $ErrorActionPreference = 'Stop'
-$version = '3.0.0-preview.2'
+$version = '3.0.0-preview.3'
 $pythonVersion = '3.13.17'
 $pythonSha = '9e35319bffedab8b36ad44d8f377cb4f1733bcec257a0b6d04d94f01486ddb38'
 $bundle = "ArkPatch-v$version-win-x64"
@@ -39,7 +39,7 @@ $python = Join-Path $app 'runtime\python.exe'
 $smoke = Start-Process -FilePath $exe -ArgumentList '--check-portable' -WorkingDirectory $verify -WindowStyle Hidden -PassThru -Wait
 if ($smoke.ExitCode -ne 0) { throw "Portable launcher check failed ($($smoke.ExitCode))" }
 # Tests need to import each other. Add them only to the extracted test copy.
-foreach ($file in 'test_offline.py','test_v2.py','test_version_index.py','test_universal.py') {
+foreach ($file in 'test_offline.py','test_v2.py','test_version_index.py','test_compatibility.py','test_universal.py') {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot "v2\$file") -Destination (Join-Path $app 'v2')
     & $python -E -s -B -X utf8 (Join-Path $app "v2\$file")
     if ($LASTEXITCODE -ne 0) { throw "Test failed: $file" }

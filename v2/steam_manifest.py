@@ -2,8 +2,12 @@
 No network login, account access, downloaded code, or third-party modules."""
 import json,re,struct,hashlib,os
 from pathlib import Path
-from settings import APP_ID
+from settings import APP_ID, branch_state
 from preflight import check,root,acf,game_file
+
+def require_public(text):
+    check(branch_state(text) in ('default','empty','public'),
+          '无法确认公开分支，请检查 Steam 游戏属性中的测试版设置。')
 
 def number(data,i):
     n=0
@@ -93,7 +97,8 @@ def parts():
     check(deps and len({d[0] for d in deps})==len(deps) and sum(int(d[2]) for d in deps)==int(field('SizeOnDisk')),'unexpected depot set')
     from version_index import versions
     build,gids=versions()
-    check(field('TargetBuildID')==build and 'BetaKey' not in a,'非公开分支或 Steam 版本记录不一致')
+    require_public(a)
+    check(field('TargetBuildID')==build,'Steam 目标与公开版本不一致')
     depots=[];stage=acf.parent/'downloading'
     for k,old,sz in deps:
         hits=list(stage.glob('depot_'+k+'_'+old+'_*.delta'))

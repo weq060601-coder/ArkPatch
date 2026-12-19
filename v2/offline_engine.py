@@ -185,11 +185,13 @@ def change_presence(path,p,back,progress,fetch,guard,prior):
 
 def inspect_old(meta,raw):
     check(meta.get('appid')==APP_ID and meta.get('game')==str(root),'恢复任务与游戏不匹配')
+    from steam_manifest import require_public
     text=raw.decode('utf-8-sig')
+    require_public(text)
     for k,v in [('appid',APP_ID),('buildid',meta['build']),('TargetBuildID',meta['target']),('BytesDownloaded',0),('BytesStaged',0)]:
         check(re.search(r'"'+k+r'"\s+"'+str(v)+r'"',text),'Steam state changed: '+k)
     flags=re.search(r'"StateFlags"\s+"(\d+)"',text)
-    check(flags and int(flags[1])&514==514 and 'BetaKey' not in text,'Steam state changed: pause or branch')
+    check(flags and int(flags[1])&514==514,'Steam state changed: pause or branch')
     for d in meta['depots']:
         check(re.search(r'"'+str(d['depot'])+r'"\s*\{\s*"manifest"\s+"'+d['oldId']+r'"',text),'old manifest change')
 def newacf(meta,raw):

@@ -32,7 +32,8 @@ def raw_status():
     except CacheError as e:error=e.code
     except OSError:error='busy'
     except (ValueError,KeyError,IndexError,struct.error):error='invalid'
-    return dict(appid=cfg.APP_ID,cacheKind=kind,cacheCount=count,cacheError=error,beta='"BetaKey"' in text,build=installed,target=target,latest=latest,flags=int(get('StateFlags')),result=get('UpdateResult'),
+    branch=cfg.branch_state(text)
+    return dict(appid=cfg.APP_ID,cacheKind=kind,cacheCount=count,cacheError=error,branch=branch,beta=branch in ('custom','invalid'),build=installed,target=target,latest=latest,flags=int(get('StateFlags')),result=get('UpdateResult'),
                 stageBytes=int(get('BytesToStage')),download=int(get('BytesToDownload')),touched=bool(int(get('BytesStaged')) or int(get('BytesDownloaded'))))
 def valid_complete(v,expected):
     done=v/'write'/'complete.json'
@@ -70,7 +71,8 @@ def summary():
         saves=saves,backup=str(v.parent),depots=len(m['depots']),network=amounts.get('network',0))
 def classify(r,armed=False,mid=False):
     if armed and mid:return 'resume','上次写入尚未完成','请保持 Steam 和游戏关闭，继续完成已校验的任务。'
-    if r.get('beta'):return 'branch','仅支持 Steam 公开版','请先核对游戏属性中的测试版设置。'
+    if r.get('branch')=='invalid':return 'branch','无法确认 Steam 分支','安装记录不完整，请等 Steam 同步后重新检查。'
+    if r.get('beta'):return 'branch','检测到非公开分支','请在 Steam 游戏属性中将测试版参与设为「无」，同步后重新检查。'
     if r['flags'] & 2 and r['touched']:
         return 'waiting','Steam 已开始处理更新','已有下载或暂存数据，请在 Steam 中继续，勿同时写入。'
     if not r['latest']:
@@ -119,6 +121,7 @@ def manifest_status(r,mode,title,detail):
 
 def status():
     r=raw_status()
+    r['pathIssue']='ok'
     m=None;mid=False
     if cfg.settings.exists() and not (cfg.vault/'write'/'complete.json').exists():
         if not (cfg.vault/'index.json').is_file():raise RuntimeError('恢复目录不可用，请检查备份盘。')
@@ -193,6 +196,7 @@ def worker(key):
         checkpoint()
         progress('校验旧版','核对原始文件，请保持 Steam 暂停更新。',force=True)
         verify()
+    cfg.validate_paths()
     start()
     emit('completed',build=m['target'],count=len(m['files']))
 def require_safe():
@@ -202,7 +206,7 @@ def require_safe():
         check(int(winreg.QueryValueEx(key,'RunningAppID')[0])==0,'检测到正在运行的游戏，请先保存并退出游戏。')
 def plan_id(meta,result):
     # A confirmation applies only to the exact versions, depots and storage quote shown.
-    data=[cfg.APP_ID,str(cfg.root),jobid(meta),content_ids(meta),result]
+    data=[cfg.APP_ID,jobid(meta),content_ids(meta),result,*map(str,(cfg.steam,cfg.acf,cfg.root,cfg.home,cfg.backups))]
     return hashlib.sha256(json.dumps(data,sort_keys=True,separators=(',',':')).encode()).hexdigest()
 def execute(action,key='',approved=''):
     if action=='status':
@@ -236,6 +240,7 @@ def execute(action,key='',approved=''):
         current=parts()
         check(jobid(current)==key and content_ids(meta)==content_ids(current),'版本或内容包已变化，请重新检查。')
         check(not (open_project(meta)[1]/'write'/'complete.json').exists(),'该版本已有完成记录，请检查 Steam 安装状态。')
+        cfg.validate_paths()
         prepare(meta)
         work,_=open_project(meta)
         statefile(work/'amounts.json',result)
@@ -266,6 +271,12 @@ if __name__=='__main__':
             cfg.home.mkdir(exist_ok=True,parents=True)
             lock(0x80000001)
         execute(*sys.argv[1:])
+    except cfg.PathIssue as e:
+        if sys.argv[1]=='status':
+            emit('status',appid=cfg.APP_ID,mode='path',title=cfg.LABELS[e.role]+'需检查',detail=cfg.REASONS[e.reason],
+                 pathRole=e.role,pathIssue=e.reason)
+        else:
+            emit('error',message=str(e),pathRole=e.role,pathIssue=e.reason);sys.exit(1)
     except Paused as e:emit('paused',message=str(e));sys.exit(2)
     except Exception as e:
         err=friendly(str(e))
