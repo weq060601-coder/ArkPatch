@@ -15,7 +15,7 @@ using Map=System.Collections.Generic.Dictionary<string,object>;
 using IOPath=System.IO.Path;
 using ShapePath=System.Windows.Shapes.Path;
 
-[assembly: System.Reflection.AssemblyVersion("3.0.0.3")]
+[assembly: System.Reflection.AssemblyVersion("3.0.0.4")]
 internal sealed class ArkLocal {
     static readonly string Folder=AppDomain.CurrentDomain.BaseDirectory;
     static readonly string Work=IOPath.Combine(Folder,"v2");
@@ -38,13 +38,16 @@ internal sealed class ArkLocal {
     string request, mode="", job="", phase="", approval="", cacheBuild="";
     Map record;
     readonly System.Windows.Threading.DispatcherTimer refresh=new System.Windows.Threading.DispatcherTimer{Interval=TimeSpan.FromSeconds(15)};
-    string diagnostic="ArkPatch v3.0.0-preview.3\r\nmode=initializing";
+    string diagnostic="ArkPatch v3.0.0-preview.4\r\nmode=initializing";
     static string DiagnosticText(Map v){
-        var lines=new StringBuilder("ArkPatch v3.0.0-preview.3\r\n");
-        foreach(string key in new[]{"appid","mode","cacheKind","cacheCount","cacheError","steam","build","target","latest","flags","result","touched","beta","branch","pathIssue","pathRole","manifestIssue","depot"}){
+        var lines=new StringBuilder("ArkPatch v3.0.0-preview.4\r\n");
+        foreach(string key in new[]{"appid","mode","cacheKind","cacheCount","cacheError","steam","build","target","latest","flags","result","touched","beta","branch","pathIssue","pathRole","manifestIssue","depot","failureCode","failureOffset"}){
             string value=S(v,key);
             if(Regex.IsMatch(value,@"\A[a-zA-Z0-9_-]{1,24}\z"))lines.AppendLine(key+"="+value);
         }
+        string file=S(v,"failureFile");
+        if(Regex.IsMatch(file,@"\A[A-Za-z0-9_-][A-Za-z0-9_. -]{0,126}\.[a-zA-Z0-9]{1,10}\z"))
+            lines.AppendLine("failureFile="+file);
         return lines.ToString();
     }
     void ExportDiagnostic(){
@@ -66,7 +69,7 @@ internal sealed class ArkLocal {
         appId=item==null?"":(string)item.Tag;
         gameTitle=item==null?"":(string)item.DataContext;
         approval=job=mode=cacheBuild=backupPath="";record=null;
-        diagnostic="ArkPatch v3.0.0-preview.3\r\nmode=initializing";
+        diagnostic="ArkPatch v3.0.0-preview.4\r\nmode=initializing";
         Label("Sub",item==null?"STEAM   /   游戏库":gameTitle+"    ·    App ID  "+appId);
         foreach(var key in new[]{"Installed","Target","Latest","Before","After","Network","Blocks","Files","Date"})Label(key,"—");
         Label("Badge","暂无记录"); Label("Save","尚未读取此游戏的更新记录");
@@ -173,8 +176,9 @@ internal sealed class ArkLocal {
             if(busy) {if(allowPause && !stopping)Pause();return;}
             if(appId=="")await Run("catalog");
             else if(mode=="available")await Run("plan");
+            else if(mode=="repair")await Run("recheck");
             else if(mode=="resume" || mode=="continue"){
-                if(Ask("继续任务  ·  "+gameTitle+"  ·  "+job,(mode=="resume"?"上次写入尚未提交。请保持 Steam 和游戏关闭，直到全部文件校验通过。":"请退出所有游戏，让 Steam 保持登录并暂停所选游戏更新。将重新检查缓存和旧版文件，随后正常退出 Steam。")+"\n\n保留恢复材料。意外断电可能需要重新下载游戏。确认继续吗？"))await Run("continue");
+                if(Ask("继续任务  ·  "+gameTitle+"  ·  "+job,(mode=="resume"?"上次写入尚未提交。请保持 Steam 和游戏关闭，直到全部文件校验通过。":"请退出所有游戏，保持游戏更新暂停。缓存齐全时 Steam 可保持关闭。程序将完整复核旧版，缺少补丁时需要登录 Steam。")+"\n\n保留恢复材料。意外断电可能需要重新下载游戏。确认继续吗？"))await Run("continue");
             } else await Run("status");
         };
         Btn("Help").Click+=(s,e)=>Open(IOPath.Combine(Folder,"使用说明.txt"));
@@ -243,9 +247,10 @@ internal sealed class ArkLocal {
             info="Steam 预计下载 "+Size(N(v,"download"))+"  ·  暂存量 "+Size(N(v,"stageBytes"));
         }
         if(mode=="path" || mode=="branch")info="可导出脱敏诊断，请保留已有恢复材料";
+        if(mode=="repair")info="已保留补丁缓存  ·  复查只读取该文件，可导出诊断";
         Label("Note",mode=="resume"?"写入尚未完成，请保持 Steam 关闭":info);
         Meter(false);
-        ActionButton(mode=="available"?"计算更新方案":mode=="continue"?"继续更新":mode=="resume"?"恢复写入":"重新检查",true);
+        ActionButton(mode=="repair"?"复查该文件":mode=="available"?"计算更新方案":mode=="continue"?"继续更新":mode=="resume"?"恢复写入":"重新检查",true);
     }
     void Progress(Map v){
         phase=S(v,"stage");
@@ -258,8 +263,14 @@ internal sealed class ArkLocal {
         UI<Border>("Fill").Width=350*part;
         Label("Rate",(part*100).ToString("0.0")+"%"+(speed>0?"  ·  "+Size(speed)+"/s":""));
         ActionButton(stopping?"等待暂停…":allowPause?"安全暂停":"处理中…",allowPause);
-        if(!stopping)Label("Note",phase=="原地写入" || phase=="整文件回读" || phase=="准备写入" || phase=="写入前复核"?"请勿启动 Steam，也不要关机":"请勿同时在 Steam 里启动游戏或更新");
-        if(phase=="写入前复核" || phase=="原地写入"){
+        if(!stopping){
+            bool writing=phase=="原地写入" || phase=="整文件回读" || phase=="准备写入" || phase=="写入前复核" || phase=="写入新增文件";
+            Label("Note",phase=="退出 Steam"?"请在 Steam 中确认退出，可安全暂停":phase=="复查问题文件"?"仅检查该文件，不会下载或写入游戏":writing?"请勿启动 Steam，也不要关机":"请勿同时在 Steam 里启动游戏或更新");
+        }
+        if(phase=="退出 Steam"){
+            Label("Steam","等待 Steam 退出");UI<Ellipse>("Dot").Fill=Paint("#E29C38");
+        }
+        if(phase=="写入前复核" || phase=="原地写入" || phase=="检查离线缓存"){
             Label("Steam","Steam 已关闭");UI<Ellipse>("Dot").Fill=Paint("#91A7B0");
         }
     }
@@ -273,7 +284,7 @@ internal sealed class ArkLocal {
     ProcessStartInfo Command(string action){
         if(!File.Exists(Python))throw new InvalidOperationException("找不到 Python 运行环境。请完整解压便携包，或参考使用说明安装 Python 3.13。");
         string arg=action;
-        if(action=="plan" || action=="apply" || action=="continue"){
+        if(action=="plan" || action=="apply" || action=="continue" || action=="recheck"){
             if(!Regex.IsMatch(job,@"^[0-9]+-[0-9]+$"))throw new InvalidOperationException("任务编号无效，请重新检查。");
             arg+=" "+job;
             if(action=="apply"){
@@ -337,7 +348,7 @@ internal sealed class ArkLocal {
                 if(!background){
                     Btn("Cache").IsEnabled=false;Btn("Report").IsEnabled=false;
                     ActionButton("处理中…",false);
-                    Label("Title",action=="catalog"?"正在扫描 Steam 游戏库":action=="status"?"正在检查本地版本":action=="cache"?"正在核对缓存清单":action=="clean"?"正在核对缓存内容":"正在准备更新");
+                    Label("Title",action=="catalog"?"正在扫描 Steam 游戏库":action=="recheck"?"正在复查问题文件":action=="status"?"正在检查本地版本":action=="cache"?"正在核对缓存清单":action=="clean"?"正在核对缓存内容":"正在准备更新");
                     Label("Detail","请稍候，窗口会显示当前进度。");Meter(false);Icon("busy");
                 }
                 var v=await Read(action,background);
@@ -355,6 +366,7 @@ internal sealed class ArkLocal {
                         else next=Ask("清理已完成的下载缓存","本次可清理 "+N(v,"count").ToString("N0")+" 个数据块，共 "+Size(N(v,"size"))+"。\n只会删除当前已完成版本的补丁块。恢复目录的存档、旧版数据和恢复记录都会保留。\n\n确定清理吗？")?"clean":"status";
                         break;
                     case "cleaned":Info("清理完成","已清理 "+Size(N(v,"size"))+" 的下载缓存。");next="status";break;
+                    case "rechecked":Info("单文件复查通过","未下载或写入游戏。继续更新前仍会完整校验旧版。");next="status";break;
                     case "completed":Info("原地更新完成",S(v,"count")+" 个文件已全部回读校验通过。\n已提交版本 "+S(v,"build")+"。可以打开 Steam。");next="status";break;
                     case "paused":case "error":
                         if(action=="status" || action=="catalog")throw new InvalidOperationException(S(v,"message"));
@@ -366,7 +378,7 @@ internal sealed class ArkLocal {
             }
         }catch(Exception ex){
             Log(ex.ToString());
-            diagnostic="ArkPatch v3.0.0-preview.3\r\nmode=error\r\n";
+            diagnostic="ArkPatch v3.0.0-preview.4\r\nmode=error\r\n";
             mode="error";Meter(false);Icon(mode);Label("Title","暂时无法确认状态");
             Label("Detail",ex.Message);Label("Note","请保留恢复材料，查看运行日志");
             ActionButton("重新检查",true);
@@ -413,6 +425,9 @@ internal sealed class ArkLocal {
             var instance=new ArkLocal(test || smoke);
             if(smoke){
                 string sample=DiagnosticText(new Map{{"mode","mismatch"},{"target","222"},{"backupPath","PRIVATE"},{"steam","C:/PRIVATE"},{"latest","123\nPRIVATE"}});
+                string failed=DiagnosticText(new Map{{"failureFile","pakchunk0-Windows.ucas"},{"failureCode","hash"},{"failureOffset",0}});
+                if(!failed.Contains("failureFile=pakchunk0-Windows.ucas") || !failed.Contains("failureOffset=0") ||
+                    DiagnosticText(new Map{{"failureFile",@"C:\PRIVATE\file.ucas"}}).Contains("PRIVATE"))return 10;
                 if(sample.Contains("PRIVATE") || !sample.Contains("target=222") || !sample.Contains("mode=mismatch"))return 4;
                 if(!AutoCheck("mismatch") || !AutoCheck("unknown") || !AutoCheck("manifest") || !AutoCheck("pending") || AutoCheck("resume") || AutoCheck("available"))return 5;
                 if(Python!=IOPath.Combine(Folder,"runtime","python.exe"))return 2;

@@ -29,13 +29,13 @@ def game_file(name):
         check(f.is_file() and f.stat().st_nlink==1,'File missing or linked: '+name)
     return f
 
-def load(row):
+def load(row, *, allow_missing=False):
     raw=(vault/row['filename']).read_bytes()
     check(hashlib.sha256(raw).hexdigest()==row['digest'],'plan mismatch')
     p=json.loads(raw)
     check(p['name']==row['name'] and p['depot']==row['depot'],'mapping')
     f=game_file(p['name'])
-    check(f.is_file() or p['old'].get('absent') or p['target'].get('absent'),'File missing: '+p['name'])
+    check(allow_missing or f.is_file() or p['old'].get('absent') or p['target'].get('absent'),'File missing: '+p['name'])
     return p
 def unique(p,reverse=False):
     owner=p['depot']
@@ -44,17 +44,17 @@ def unique(p,reverse=False):
         if src<0:
             off,size,sha=p[key]['chunks'][i]
             yield (vault/f'old-{owner}'/f'{sha}.bin' if reverse else cache/f'{owner}-{sha}.bin'), (size,sha)
-def check_cache(rows,rollback=False):
+def check_cache(rows,rollback=False,*,probe=False):
     from events import progress
     needed,old={},{}
     for row in rows:
-        p=load(row)
+        p=load(row,allow_missing=probe)
         needed.update(unique(p));old.update(unique(p,True))
     check(bool(rows),'empty plan')
     missing=0
     for group in ([old] if rollback else [old,needed]):
         for ix,(file,(size,sha)) in enumerate(group.items()):
-            if ix%16==0:progress('写入前复核',('旧版恢复块' if group is old else '新版补丁块')+f'   {ix:,} / {len(group):,}',ix,len(group))
+            if ix%16==0:progress('检查离线缓存' if probe else '写入前复核',('旧版恢复块' if group is old else '新版补丁块')+f'   {ix:,} / {len(group):,}',ix,len(group))
             check(file.resolve()==file and not file.is_symlink(),'数据块路径异常')
             if group is needed and not file.is_file():
                 missing+=1

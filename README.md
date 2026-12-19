@@ -1,14 +1,24 @@
 # ArkPatch · Steam 通用原地更新器
 
-**独立测试分支 test/universal-updater · v3.0.0-preview.3**
+**独立测试分支 test/universal-updater · v3.0.0-preview.4**
 
 从 Steam 游戏库选择已安装游戏，计算差量，复用现有文件内的旧数据块，通过本机 Steam 下载缺少的块。确认后执行原地更新，回读校验完成后才提交该游戏的安装记录。
 
-> 实验性测试版会直接修改游戏及安装记录。先在可恢复的测试环境验证。不要接手旧版进行中的任务。原地写入中断可能需要重新下载。请先独立备份重要数据。
+> 实验性测试版会直接修改游戏及安装记录。先在可恢复的测试环境验证。已开始写入时，保持 Steam 关闭，用原版本完成恢复。原地写入中断可能需要重新下载。请先独立备份重要数据。
 
 ![通用更新器界面，红色沙漠示例使用合成数据](v2/src/preview.png)
 
-[下载通用版 Windows x64 便携包](https://github.com/weq060601-coder/ArkPatch/releases/download/v3.0.0-preview.3/ArkPatch-v3.0.0-preview.3-win-x64.zip) · [预发布说明及校验文件](https://github.com/weq060601-coder/ArkPatch/releases/tag/v3.0.0-preview.3)
+[下载通用版 Windows x64 便携包](https://github.com/weq060601-coder/ArkPatch/releases/download/v3.0.0-preview.4/ArkPatch-v3.0.0-preview.4-win-x64.zip) · [预发布说明及校验文件](https://github.com/weq060601-coder/ArkPatch/releases/tag/v3.0.0-preview.4)
+
+## 预览 4 旧版校验和 Steam 退出
+
+旧版校验失败时，请先看提示中的文件名。保持游戏关闭和 Steam 更新暂停，核对或还原同一旧版本的原文件，再点「复查该文件」。复查只读取这一个游戏文件，发现异常数据块会显示起始字节。程序保留补丁缓存和恢复材料，单文件复查通过后，点「继续更新」仍会完整校验旧版。
+
+没有同版原文件时，先独立备份存档和自定义文件。确认没有未完成写入后，可用 Steam 验证游戏文件完整性。Steam 可能直接启动更新并占用额外空间。请勿删除大型资源文件、篡改安装记录或跳过校验。
+
+进入「退出 Steam」后，请在 Steam 中确认退出并保持更新器开启。检测到客户端已关闭会自动继续。等待时可安全暂停，超过 15 分钟仍未关闭会在写入前暂停。上次已下载完整补丁且清单仍可用时，可保持 Steam 关闭点「继续更新」。若提示缺块，再登录 Steam 并保持游戏更新暂停。
+
+点「导出诊断」可以保存故障类型、符合格式要求的文件名及已定位的异常块偏移。报告不含个人目录或完整日志。
 
 ## 使用和限制
 
@@ -30,6 +40,7 @@ python -B -X utf8 v2/test_offline.py
 python -B -X utf8 v2/test_v2.py
 python -B -X utf8 v2/test_version_index.py
 python -B -X utf8 v2/test_compatibility.py
+python -B -X utf8 v2/test_incidents.py
 ~~~
 
 ## 致谢与授权

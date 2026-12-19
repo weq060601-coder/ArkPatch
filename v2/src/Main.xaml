@@ -39,7 +39,7 @@
       <Path Stroke="#73AFC6" StrokeThickness="2.6" StrokeLineJoin="Round" Data="M6,24 L18,30.5 30,24"/>
      </Canvas></Viewbox>
      <TextBlock Text="ArkPatch · 通用更新器" FontWeight="Bold" FontSize="19" Margin="12,0,10,0" VerticalAlignment="Center"/>
-     <Border VerticalAlignment="Center" Background="#E8F1F2" CornerRadius="5" Padding="7,3"><TextBlock Text="v3 预览 3" Foreground="#456871" FontFamily="Segoe UI Semibold" FontSize="12"/></Border>
+     <Border VerticalAlignment="Center" Background="#E8F1F2" CornerRadius="5" Padding="7,3"><TextBlock Text="v3 预览 4" Foreground="#456871" FontFamily="Segoe UI Semibold" FontSize="12"/></Border>
     </StackPanel>
     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
      <ComboBox x:Name="Games" Width="208" Height="32" Margin="0,0,5,0" FontSize="13" VerticalContentAlignment="Center" Padding="8,3" ToolTip="选择已安装的 Steam 游戏" IsTextSearchEnabled="True" MaxDropDownHeight="330"/>
@@ -151,7 +151,7 @@
    <StackPanel Orientation="Horizontal">
     <Button x:Name="Backups" Content="恢复目录" Foreground="#355561"/>
     <Button x:Name="Cache" Content="清理下载缓存" Foreground="#355561"/>
-    <Button x:Name="Diagnostics" Content="导出诊断" ToolTip="保存游戏编号、版本、缓存、分支和目录状态码，不含账号、实际路径、分支名或日志"/>
+    <Button x:Name="Diagnostics" Content="导出诊断" ToolTip="仅保存版本、状态码和故障文件名等信息，不含账号、完整路径或日志"/>
     <Button x:Name="Logs" Content="运行日志" Foreground="#355561"/>
    </StackPanel>
    <TextBlock x:Name="Note" FontSize="12" Text="仅使用本机 Steam 客户端下载" VerticalAlignment="Center" HorizontalAlignment="Right" Foreground="#617684"/>

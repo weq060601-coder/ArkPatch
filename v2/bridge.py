@@ -5,11 +5,11 @@ from datetime import datetime
 import struct
 import os,sys,re,json,ctypes,shutil,hashlib,time,msvcrt,subprocess,traceback
 import settings as cfg
-from preflight import check,audit,load,unique
+from preflight import check,audit,load,unique,check_cache
 from project import preview,parts,open_project,jobid,prepare
 from offline_engine import state,statefile,quiet
 from steam_blocks import proc,main as fetch
-from verify_build import verify,statinfo
+from verify_build import verify,statinfo,VerificationError
 from apply_start import start
 from events import emit,progress,Paused,checkpoint
 from version_index import versions, CacheError, sources
@@ -69,7 +69,7 @@ def summary():
     return dict(matching=matches,before=m['build'],after=m['target'],count=len(m['files']),stamp=datetime.fromtimestamp(stamp).strftime('%Y-%m-%d %H:%M'),
         blocks=amounts.get('blocks',0),write=amounts.get('write',0),unpacked=amounts.get('unpacked',0),
         saves=saves,backup=str(v.parent),depots=len(m['depots']),network=amounts.get('network',0))
-def classify(r,armed=False,mid=False):
+def classify(r,armed=False,mid=False,failure=None):
     if armed and mid:return 'resume','上次写入尚未完成','请保持 Steam 和游戏关闭，继续完成已校验的任务。'
     if r.get('branch')=='invalid':return 'branch','无法确认 Steam 分支','安装记录不完整，请等 Steam 同步后重新检查。'
     if r.get('beta'):return 'branch','检测到非公开分支','请在 Steam 游戏属性中将测试版参与设为「无」，同步后重新检查。'
@@ -85,6 +85,9 @@ def classify(r,armed=False,mid=False):
     if r['flags'] & 2 and r['target'] not in ('0',r['build']):
         if r['latest']!=r['target']:
             return 'mismatch','Steam 目标与公开版不同','请核对下方版本号。保持更新暂停，等待 Steam 同步，必要时重启客户端。'
+        if armed and failure:
+            name=Path(failure['name']).name
+            return 'repair','旧版校验未通过',name+'  ·  请先核对原文件，再单独复查。'
         if armed:return 'continue','上次任务可以继续','将重新核对已缓存的数据块，保留校验通过的内容。'
         return 'available','发现可用更新','先计算缺少的数据块和各盘空间，确认后才开始下载。'
     if r['target'] in ('0',r['build']):
@@ -119,6 +122,27 @@ def manifest_status(r,mode,title,detail):
         return 'manifest','请检查 Steam 更新清单',message
     return mode,title,detail
 
+def verification_failure(m):
+    try:
+        item=state(cfg.workspace/'verify-error.json',{})
+        if (isinstance(item,dict) and item.get('job')==jobid(m)
+                and item.get('index',cfg.index_hash)==cfg.index_hash
+                and any(row['name']==item.get('name') for row in m['files'])):
+            return item
+    except (OSError,ValueError,TypeError):
+        pass
+    return None
+
+def verify_source(m,only=None):
+    marker=cfg.workspace/'verify-error.json'
+    try:
+        verify(only=only)
+    except VerificationError as exc:
+        statefile(marker,dict(job=jobid(m),index=cfg.index_hash,code=exc.code,name=exc.name,
+                              offset=exc.offset,time=int(time.time())))
+        raise
+    if marker.is_file():marker.unlink()
+
 def status():
     r=raw_status()
     r['pathIssue']='ok'
@@ -128,7 +152,8 @@ def status():
         m=audit()
         mid=(cfg.vault/'write'/'transaction.json').exists()
         if not mid and (r['target'],r['build'])!=(m['target'],m['build']):m=None
-    mode,title,detail=classify(r,bool(m),mid)
+    failure=verification_failure(m) if m and not mid else None
+    mode,title,detail=classify(r,bool(m),mid,failure)
     if mode in ('available','continue'):
         mode,title,detail=manifest_status(r,mode,title,detail)
     disks={}
@@ -142,7 +167,13 @@ def status():
     if mode=='current' and report.get('after')==r['build'] and not report.get('matching'):
         mode,title,detail='changed','版本一致，文件有变动','部分文件与更新完成时的大小、时间或标识不同，请先核对文件。'
     ident=jobid(m) if m else r['build']+'-'+r['target']
-    return dict(**r,mode=mode,title=title,detail=detail,steam=proc(),backupPath=str(cfg.backups),report=report,disks=disks,job=ident)
+    if failure:
+        r.update(failureCode=failure.get('code','unknown'),failureFile=Path(failure['name']).name,
+                 failureOffset=failure.get('offset'))
+    online=proc()
+    if mode=='continue' and not online:
+        detail='Steam 已关闭。缓存齐全时可直接复核，缺少补丁块时再登录。'
+    return dict(**r,mode=mode,title=title,detail=detail,steam=online,backupPath=str(cfg.backups),report=report,disks=disks,job=ident)
 def cache_files():
     rec=latest_report()
     check(rec,'没有完成记录')
@@ -182,6 +213,10 @@ def launch_worker(key):
     if child.returncode:raise SystemExit(child.returncode)
 def content_ids(meta):
     return [(d['depot'],d['oldId'],d['newId'],d['oldSize']) for d in meta['depots']]
+def offline_cache(m):
+    quiet()
+    check(check_cache(m['files'],probe=True),'补丁缓存不全。请登录 Steam 并暂停游戏更新，再继续下载。')
+
 def worker(key):
     m=audit()
     check(jobid(m)==key and cfg.workspace==open_project(m)[0],'任务版本已改变')
@@ -189,13 +224,24 @@ def worker(key):
     if (cfg.vault/'write'/'transaction.json').exists():
         quiet()
     else:
-        require_safe()
+        check(not verification_failure(m),'请先复查校验未通过的文件。')
         current=parts()
         check(jobid(current)==key and content_ids(current)==content_ids(m),'检测到另一版本或内容包，请重新检查')
-        fetch()
+        online=proc()
+        if online:
+            require_safe()
+        else:
+            offline_cache(m)
+        # Never use a persisted success marker to skip a full verification.
+        verify_source(m)
         checkpoint()
-        progress('校验旧版','核对原始文件，请保持 Steam 暂停更新。',force=True)
-        verify()
+        if online:
+            if proc():
+                require_safe()
+                fetch()
+            else:
+                offline_cache(m)
+        checkpoint()
     cfg.validate_paths()
     start()
     emit('completed',build=m['target'],count=len(m['files']))
@@ -223,6 +269,15 @@ def execute(action,key='',approved=''):
             clean(action=='clean');return
         now=status()
         check(now['job']==key,'版本已变化，请重新检查。')
+        if action=='recheck':
+            check(now['mode']=='repair','当前任务没有需要复查的文件。')
+            m=audit()
+            failure=verification_failure(m)
+            check(failure and jobid(m)==key and not (cfg.vault/'write'/'transaction.json').exists(),
+                  '恢复状态已变化，请重新检查。')
+            verify_source(m,only=failure['name'])
+            emit('rechecked')
+            return
         if action=='continue':
             check(now['mode'] in ('resume','continue'),'没有可继续的任务。')
             launch_worker(key);return
