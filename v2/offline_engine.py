@@ -187,7 +187,7 @@ def newacf(meta,raw):
       'SizeOnDisk':sum(d['newSize'] for d in meta['depots']),'LastUpdated':int(time.time()),
       'BytesToStage':0,'BytesStaged':0,'BytesToDownload':0,'BytesDownloaded':0,'StagingSize':0,'ScheduledAutoUpdate':0}
     for k,v in fields.items():
-        text,n=re.subn(r'("'+k+r'"\s+")\d+(")',lambda m:m[1]+str(v)+m[2],text)
+        text,n=re.subn(r'("'+k+r'"\s+")\d+(")',lambda m:m[1]+str(v)+m[2],text,flags=re.IGNORECASE)
         check(n==1,'field '+k)
     return re.sub(r'(?m)^[ \t]*"SingleFileUpdateMode"[ \t]+"\d+"\r?\n','',text).encode('utf-8')
 def manifest(meta,direction):

@@ -145,5 +145,42 @@ class Compatibility(unittest.TestCase):
             self.assertEqual(ui.classify(ui.raw_status())[0],'mismatch')
             with self.assertRaises(RuntimeError):sm.parts()
 
+    def test_newacf_matches_fields_case_insensitively(self):
+        meta = dict(
+            build='27411781',
+            target='27485696',
+            depots=[dict(depot=2399831, oldId='101', newId='201', oldSize=80, newSize=90)],
+        )
+        raw = '''"AppState"
+{
+\t"appid"\t\t"2399830"
+\t"StateFlags"\t\t"6"
+\t"lastupdated"\t\t"1797440746"
+\t"SizeOnDisk"\t\t"80"
+\t"StagingSize"\t\t"0"
+\t"buildid"\t\t"27411781"
+\t"UpdateResult"\t\t"4"
+\t"BytesToDownload"\t\t"100"
+\t"BytesDownloaded"\t\t"0"
+\t"BytesToStage"\t\t"200"
+\t"BytesStaged"\t\t"0"
+\t"TargetBuildID"\t\t"27485696"
+\t"ScheduledAutoUpdate"\t\t"0"
+\t"InstalledDepots"
+\t{
+\t\t"2399831"
+\t\t{
+\t\t\t"manifest"\t\t"101"
+\t\t\t"size"\t\t"80"
+\t\t}
+\t}
+}
+'''.encode('utf-8')
+        updated = eng.newacf(meta, raw).decode('utf-8')
+        self.assertRegex(updated, r'"lastupdated"\t\t"(?!1797440746")\d+"')
+        self.assertIn('"StateFlags"\t\t"4"', updated)
+        self.assertIn('"buildid"\t\t"27485696"', updated)
+        self.assertIn('"SizeOnDisk"\t\t"90"', updated)
+
 
 if __name__=='__main__':unittest.main(verbosity=2)
