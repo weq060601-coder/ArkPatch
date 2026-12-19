@@ -3,6 +3,7 @@ import json
 import os
 import re
 import winreg
+import shutil
 from pathlib import Path
 
 ARK = "2399830"
@@ -54,7 +55,15 @@ def entry(file):
     if path.resolve()!=path or file.resolve()!=file:
         return None
     title = ''.join(c for c in (field('name') or folder) if c.isprintable())[:120]
-    return app, path, title, bool(int(field('StateFlags') or '0') & 2)
+    def number(name):
+        value=field(name)
+        return int(value) if value.isascii() and value.isdecimal() and len(value)<=19 else 0
+    stage=number('BytesToStage')
+    if not number('StateFlags') & 2:state=''
+    elif number('BytesDownloaded') or number('BytesStaged'):state='active'
+    elif field('BetaKey'):state='branch'
+    else:state='pending'
+    return app, path, title, state, stage
 
 
 def installations(client):
@@ -67,22 +76,36 @@ def installations(client):
                 continue
 
 
-def catalog(client):
+def scan(client):
     rows=list(installations(client))
     from collections import Counter
     ids=Counter(row[0] for row in rows)
     roots=Counter(row[1] for row in rows)
-    games={}
-    for app,path,title,pending in sorted(rows,key=lambda row:(not row[3],row[2].casefold())):
+    ranked=[];states={};space={}
+    priority={'large':0,'pending':1,'active':2,'branch':3,'':4}
+    for app,path,title,state,stage in rows:
         if app=='228980' or ids[app]!=1 or roots[path]!=1 or not path.is_dir():continue
-        games[app]=title
-    return games
+        if state=='pending' and stage:
+            if path.anchor not in space:
+                try:space[path.anchor]=shutil.disk_usage(path.anchor).free
+                except OSError:space[path.anchor]=None
+            free=space[path.anchor]
+            # BytesToStage is a workload indicator, not an exact free-space requirement.
+            if free is not None and stage>free:state='large'
+        if state:states[app]=state
+        ranked.append((priority[state],title.casefold(),app,title))
+    games={app:title for _,_,app,title in sorted(ranked)}
+    return games,states
+
+
+def catalog(client):
+    return scan(client)[0]
 
 
 def find_game(client):
     rows=list(installations(client))
-    paths=[p for app,p,_,_ in rows if app==APP_ID and app!='228980']
-    if len(paths)!=1 or sum(p==paths[0] for _,p,_,_ in rows)!=1:return None
+    paths=[p for app,p,*_ in rows if app==APP_ID and app!='228980']
+    if len(paths)!=1 or sum(p==paths[0] for _,p,*_ in rows)!=1:return None
     return paths[0]
 
 

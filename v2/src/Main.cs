@@ -15,7 +15,7 @@ using Map=System.Collections.Generic.Dictionary<string,object>;
 using IOPath=System.IO.Path;
 using ShapePath=System.Windows.Shapes.Path;
 
-[assembly: System.Reflection.AssemblyVersion("3.0.0.0")]
+[assembly: System.Reflection.AssemblyVersion("3.0.0.2")]
 internal sealed class ArkLocal {
     static readonly string Folder=AppDomain.CurrentDomain.BaseDirectory;
     static readonly string Work=IOPath.Combine(Folder,"v2");
@@ -38,9 +38,9 @@ internal sealed class ArkLocal {
     string request, mode="", job="", phase="", approval="", cacheBuild="";
     Map record;
     readonly System.Windows.Threading.DispatcherTimer refresh=new System.Windows.Threading.DispatcherTimer{Interval=TimeSpan.FromSeconds(15)};
-    string diagnostic="ArkPatch v3.0.0-preview.1\r\nmode=initializing";
+    string diagnostic="ArkPatch v3.0.0-preview.2\r\nmode=initializing";
     static string DiagnosticText(Map v){
-        var lines=new StringBuilder("ArkPatch v3.0.0-preview.1\r\n");
+        var lines=new StringBuilder("ArkPatch v3.0.0-preview.2\r\n");
         foreach(string key in new[]{"appid","mode","cacheKind","cacheCount","cacheError","steam","build","target","latest","flags","result","touched","beta","manifestIssue","depot"}){
             string value=S(v,key);
             if(Regex.IsMatch(value,@"\A[a-zA-Z0-9_-]{1,24}\z"))lines.AppendLine(key+"="+value);
@@ -57,14 +57,16 @@ internal sealed class ArkLocal {
     static bool AutoCheck(string state){
         return state=="unknown" || state=="pending" || state=="mismatch" || state=="manifest";
     }
+    DateTime nextScan=DateTime.MinValue;
+    int pendingCount;
     string backupPath="",appId="",gameTitle="";
     ComboBox Games {get{return UI<ComboBox>("Games");}}
     void SelectGame(){
         var item=Games.SelectedItem as ComboBoxItem;
         appId=item==null?"":(string)item.Tag;
-        gameTitle=item==null?"":(string)item.Content;
+        gameTitle=item==null?"":(string)item.DataContext;
         approval=job=mode=cacheBuild=backupPath="";record=null;
-        diagnostic="ArkPatch v3.0.0-preview.1\r\nmode=initializing";
+        diagnostic="ArkPatch v3.0.0-preview.2\r\nmode=initializing";
         Label("Sub",item==null?"STEAM   /   游戏库":gameTitle+"    ·    App ID  "+appId);
         foreach(var key in new[]{"Installed","Target","Latest","Before","After","Network","Blocks","Files","Date"})Label(key,"—");
         Label("Badge","暂无记录"); Label("Save","尚未读取此游戏的更新记录");
@@ -73,18 +75,29 @@ internal sealed class ArkLocal {
         }
         Btn("Report").IsEnabled=Btn("Cache").IsEnabled=false;
     }
-    void Catalog(Map v){
+    void Catalog(Map v,bool background=false){
         var previous=appId;
         appId="";Games.Items.Clear();
         var games=Child(v,"games");
+        var states=Child(v,"states");
+        pendingCount=0;
+        nextScan=DateTime.UtcNow.AddMinutes(1);
         if(games!=null)foreach(var row in games){
             if(!Regex.IsMatch(row.Key,@"\A[1-9][0-9]{0,9}\z"))continue;
-            var item=new ComboBoxItem{Tag=row.Key,Content=row.Value,ToolTip=row.Value+" · "+row.Key};
+            string state=S(states,row.Key);
+            string tag=state=="large"?"暂存量大":state=="pending"?"待更新":state=="active"?"已开始":state=="branch"?"测试分支":"";
+            if(state=="large" || state=="pending")pendingCount++;
+            var item=new ComboBoxItem{Tag=row.Key,DataContext=row.Value,Content=(tag==""?"":tag+"  ·  ")+row.Value,ToolTip=row.Value+" · "+row.Key+(state=="large"?"   Steam 暂存量超过游戏盘可用空间，实际需求以更新方案为准。":"")};
+            TextSearch.SetText(item,Convert.ToString(row.Value));
             Games.Items.Add(item);
             if(row.Key==(games.ContainsKey(previous) && S(v,"pending")==""?previous:S(v,"selected")))Games.SelectedItem=item;
         }
         if(Games.SelectedIndex<0 && Games.Items.Count>0)Games.SelectedIndex=0;
-        SelectGame();
+        if(background && Games.SelectedItem!=null && (string)((ComboBoxItem)Games.SelectedItem).Tag==previous){
+            appId=previous;
+            gameTitle=(string)((ComboBoxItem)Games.SelectedItem).DataContext;
+            Label("Sub",gameTitle+"    ·    App ID  "+appId);
+        }else SelectGame();
         if(appId=="")throw new InvalidOperationException("未找到独立安装的游戏，请检查 Steam 库后刷新。");
     }
     void OpenBackups(){
@@ -144,7 +157,9 @@ internal sealed class ArkLocal {
             Content=new Viewbox{Width=860*scale,Height=558*scale,Child=page}};
         win.Closing+=(s,e)=>{if(busy && !polling){e.Cancel=true; if(allowPause && !stopping && Ask("任务还在运行","要在下一个安全位置暂停吗？\n请等暂停完成后再关闭窗口。"))Pause();else if(!allowPause || stopping)Label("Note","请等当前步骤完成后再关闭。");}};
         refresh.Tick+=async(s,e)=>{
-            if(!busy && AutoCheck(mode))await Run("status",true);
+            if(busy || Games.IsDropDownOpen || mode=="resume")return;
+            if(DateTime.UtcNow>=nextScan)await Run("catalog",true);
+            else if(AutoCheck(mode))await Run("status",true);
         };
         win.Closed+=(s,e)=>refresh.Stop();
         Btn("Diagnostics").Click+=(s,e)=>ExportDiagnostic();
@@ -222,7 +237,12 @@ internal sealed class ArkLocal {
             Label("Free"+drive,total==0?"不可用":Size(free));
             UI<Border>("Bar"+drive).Width=total>0?Math.Min(306,306*free/total):0;
         }
-        Label("Note",AutoCheck(mode)?"每 15 秒自动复查  ·  上次 "+DateTime.Now.ToString("HH:mm:ss"):mode=="resume"?"写入尚未完成，请保持 Steam 关闭":"仅通过本机 Steam 客户端下载");
+        string info="游戏库自动扫描  ·  "+pendingCount+" 个待更新";
+        if(AutoCheck(mode))info+="  ·  15 秒复查";
+        if((mode=="available" || mode=="continue") && N(v,"stageBytes")>0){
+            info="Steam 预计下载 "+Size(N(v,"download"))+"  ·  暂存量 "+Size(N(v,"stageBytes"));
+        }
+        Label("Note",mode=="resume"?"写入尚未完成，请保持 Steam 关闭":info);
         Meter(false);
         ActionButton(mode=="available"?"计算更新方案":mode=="continue"?"继续更新":mode=="resume"?"恢复写入":"重新检查",true);
     }
@@ -325,7 +345,7 @@ internal sealed class ArkLocal {
                 if(File.Exists(pauseFile))File.Delete(pauseFile);
                 string kind=S(v,"event");
                 switch(kind){
-                    case "catalog": Catalog(v);next="status";break;
+                    case "catalog": Catalog(v,background);next="status";break;
                     case "status": Status(v);break;
                     case "plan": approval=S(v,"approval"); next=!stopping && Ask("确认原地更新", Plan(v))?"apply":"status";break;
                     case "cache":
@@ -345,14 +365,14 @@ internal sealed class ArkLocal {
             }
         }catch(Exception ex){
             Log(ex.ToString());
-            diagnostic="ArkPatch v3.0.0-preview.1\r\nmode=error\r\n";
+            diagnostic="ArkPatch v3.0.0-preview.2\r\nmode=error\r\n";
             mode="error";Meter(false);Icon(mode);Label("Title","暂时无法确认状态");
             Label("Detail",ex.Message);Label("Note","请保留恢复材料，查看运行日志");
             ActionButton("重新检查",true);
         }finally{
             polling=false;
             Btn("Scan").IsEnabled=Games.IsEnabled=mode!="resume";
-            if(win.IsVisible && AutoCheck(mode))refresh.Start();
+            if(win.IsVisible && mode!="resume")refresh.Start();
             busy=false;allowPause=false;stopping=false;Btn("Cache").IsEnabled=mode=="current" && N(record,"count")>0;
         }
     }
@@ -364,10 +384,10 @@ internal sealed class ArkLocal {
     }
     // A documentation image made entirely from fixtures, including the disk usage.
     void Preview(){
-        Catalog(new Map{{"games",new Map{{"393380","Squad"},{"2399830","ARK: Survival Ascended"}}},{"selected","393380"}});
+        Catalog(new Map{{"games",new Map{{"3321460","Crimson Desert"},{"393380","Squad"}}},{"states",new Map{{"3321460","large"}}},{"selected","3321460"}});
         long gib=1073741824L;
         Status(new Map{
-            {"appid","393380"},{"steam",true},{"mode","available"},{"title","发现可用更新"},
+            {"appid","3321460"},{"stageBytes",136*gib},{"download",2*gib},{"steam",true},{"mode","available"},{"title","发现可用更新"},
             {"detail","先计算缺少的数据块和各盘空间，确认后才开始下载。"},
             {"build","20000100"},{"target","20000200"},{"latest","20000200"},
             {"report",new Map{
@@ -396,6 +416,8 @@ internal sealed class ArkLocal {
                 if(!AutoCheck("mismatch") || !AutoCheck("unknown") || !AutoCheck("manifest") || !AutoCheck("pending") || AutoCheck("resume") || AutoCheck("available"))return 5;
                 if(Python!=IOPath.Combine(Folder,"runtime","python.exe"))return 2;
                 instance.Catalog(new Map{{"games",new Map{{"393380","Squad"}}},{"selected","393380"}});
+                instance.Catalog(new Map{{"games",new Map{{"3321460","Crimson Desert"},{"393380","Squad"}}},{"states",new Map{{"3321460","large"}}},{"selected","3321460"}},true);
+                if(instance.appId!="393380" || instance.pendingCount!=1 || instance.gameTitle!="Squad")return 7;
                 instance.request=Guid.NewGuid().ToString("N");
                 var check=instance.Command("status");
                 if(check.EnvironmentVariables["ARKPATCH_APPID"]!="393380")return 6;

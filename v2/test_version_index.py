@@ -23,9 +23,11 @@ def encode_node(children, keys):
     out.append(8)
     return bytes(out)
 
-def fixture(app=2399830,build='27411781',gid='8528773179250149944',depot=None):
+def fixture(app=2399830,build='27411781',gid='8528773179250149944',depot=None,extra=None):
     depots=[('branches',[('public',[('buildid',build)])]),
             (str(depot or app+1),[('manifests',[('public',[('gid',gid)])])])]
+    for key,value in (extra or {}).items():
+        depots.append((str(key),[('manifests',[('public',[('gid',value)])])]))
     tree=[('appinfo',[('appid',app),('depots',depots)])]
     names=[]
     def collect(node):
@@ -38,8 +40,8 @@ def fixture(app=2399830,build='27411781',gid='8528773179250149944',depot=None):
     strings=b'\0'.join(keys)+b'\0'
     return keys,block,strings
 
-def shard_bytes(app=2399830,build='27411781',gid='8528773179250149944',depot=None):
-    keys,block,strings=fixture(app,build,gid,depot)
+def shard_bytes(app=2399830,build='27411781',gid='8528773179250149944',depot=None,extra=None):
+    keys,block,strings=fixture(app,build,gid,depot,extra)
     shard=0xcd
     record=struct.pack('<III',app,0,20+len(block))+bytes(68)
     checksum=zlib.crc32(strings,zlib.crc32(record))

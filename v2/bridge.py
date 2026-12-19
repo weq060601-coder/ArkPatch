@@ -33,7 +33,7 @@ def raw_status():
     except OSError:error='busy'
     except (ValueError,KeyError,IndexError,struct.error):error='invalid'
     return dict(appid=cfg.APP_ID,cacheKind=kind,cacheCount=count,cacheError=error,beta='"BetaKey"' in text,build=installed,target=target,latest=latest,flags=int(get('StateFlags')),result=get('UpdateResult'),
-                download=int(get('BytesToDownload')),touched=bool(int(get('BytesStaged')) or int(get('BytesDownloaded'))))
+                stageBytes=int(get('BytesToStage')),download=int(get('BytesToDownload')),touched=bool(int(get('BytesStaged')) or int(get('BytesDownloaded'))))
 def valid_complete(v,expected):
     done=v/'write'/'complete.json'
     if not done.is_file():return None
@@ -255,10 +255,10 @@ if __name__=='__main__':
     lock=ctypes.windll.kernel32.SetThreadExecutionState
     try:
         if sys.argv[1]=='catalog':
-            games=cfg.catalog(cfg.steam)
+            games,states=cfg.scan(cfg.steam)
             pending=cfg.interrupted()
             check(not pending or pending in games,'有未完成写入，请保持 Steam 关闭并检查游戏目录。App ID '+pending)
-            emit('catalog',games=games,pending=pending,selected=pending or next(iter(games),''))
+            emit('catalog',games=games,states=states,pending=pending,selected=pending or next(iter(games),''))
             sys.exit(0)
         cfg.validate_paths()
         check(cfg.interrupted() in ('',cfg.APP_ID),'另一个游戏有未完成写入，请先完成恢复。')

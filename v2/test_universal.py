@@ -40,18 +40,28 @@ def manifest(depot,mid,items):
 
 class MultiGame(unittest.TestCase):
     def test_squad_update(self):
-        if __name__!='__main__':
-            subprocess.run([sys.executable,'-B','-X','utf8',__file__],check=True)
+        self.run_game('393380','Squad','SquadGame/Content/Paks/example.pak','SquadGame.exe')
+
+    def test_crimson_desert_update(self):
+        self.run_game('3321460','Crimson Desert','data/example.paz','bin/CrimsonDesert.exe')
+
+    def run_game(self,app,title,path,exe):
+        # Each selection launches a fresh backend with its own imported settings.
+        if os.environ.get('ARKPATCH_FIXTURE')!=app or __name__!='__main__':
+            subprocess.run([sys.executable,'-B','-X','utf8',__file__,'MultiGame.'+self._testMethodName],
+                           check=True,env=dict(os.environ,ARKPATCH_FIXTURE=app))
             return
+        crimson=app=='3321460'
+        main=3321461 if crimson else 393381
         with tempfile.TemporaryDirectory() as tmp:
             client=Path(tmp).resolve()/'Steam'
             apps=client/'steamapps'
-            game=apps/'common'/'Squad'
+            game=apps/'common'/title
             game.mkdir(parents=True)
             (client/'steam.exe').touch()
             (apps/'content').mkdir()
             depot=client/'depotcache';depot.mkdir()
-            acf=apps/'appmanifest_393380.acf'
+            acf=apps/f'appmanifest_{app}.acf'
             common=apps/'common'
             other=common/'Unrelated';other.mkdir()
             unrelated=apps/'appmanifest_98765.acf'
@@ -59,22 +69,29 @@ class MultiGame(unittest.TestCase):
             untouched=unrelated.read_bytes()
             (other/'SquadGame.exe').write_bytes(b'unrelated')
             (apps/'appmanifest_123.acf').write_text('"appid" "123" "installdir" ".."')
-            path='SquadGame/Content/Paks/example.pak'
             a,b,c=b'A'*4096,b'B'*4096,b'C'*4096
             before={path:[a,b], 'obsolete.dat':[b'old']}
-            after={path:[b,a,c], 'SquadGame.exe':[b'new']}
+            after={path:[b,a,c], exe:[b'new']}
             for name,blocks in before.items():
                 f=game/name;f.parent.mkdir(parents=True,exist_ok=True);f.write_bytes(b''.join(blocks))
-            (depot/'393381_101.manifest').write_bytes(manifest(393381,101,before))
-            (depot/'393381_201.manifest').write_bytes(manifest(393381,201,after))
-            hdr=dict(appid=393380,name='Squad',installdir='Squad',buildid=111,TargetBuildID=222,
+            (depot/f'{main}_101.manifest').write_bytes(manifest(main,101,before))
+            (depot/f'{main}_201.manifest').write_bytes(manifest(main,201,after))
+            hdr=dict(appid=app,name=title,installdir=title,buildid=111,TargetBuildID=222,
                      StateFlags=550,UpdateResult=12,SizeOnDisk=8195,LastUpdated=0,BytesToStage=4099,
                      BytesStaged=0,BytesToDownload=4099,BytesDownloaded=0,StagingSize=0,ScheduledAutoUpdate=0)
+            if crimson:
+                # One installed language pack. Other platforms and optional content are absent.
+                hdr.update(SizeOnDisk=8199,BytesToStage=160*2**30)
+                (game/'audio').mkdir()
+                (game/'audio/voice.dat').write_bytes(b'lang')
+                (depot/'3321463_301.manifest').write_bytes(manifest(3321463,301,{'audio/voice.dat':[b'lang']}))
             text='"AppState"\n{\n'+''.join(f'"{k}" "{v}"\n' for k,v in hdr.items())
-            text+='"InstalledDepots" { "393381" { "manifest" "101" "size" "8195" } }\n}'
+            text+='"InstalledDepots" { "'+str(main)+'" { "manifest" "101" "size" "8195" } '
+            if crimson:text+='"3321463" { "manifest" "301" "size" "4" } '
+            text+='}\n"SharedDepots" { "228989" "228980" }\n}' if crimson else '}\n}'
             acf.write_text(text)
             original=acf.read_bytes()
-            with (patch.dict(os.environ,LOCALAPPDATA=tmp,ARKPATCH_APPID='393380',ARKPATCH_BACKUPS=str(client.parent/'recovery')),
+            with (patch.dict(os.environ,LOCALAPPDATA=tmp,ARKPATCH_APPID=app,ARKPATCH_BACKUPS=str(client.parent/'recovery')),
                   patch('winreg.OpenKey'),patch('winreg.QueryValueEx',return_value=(str(client),1))):
                 # Run this test in its own interpreter, like an actual selected game.
                 import settings as cfg, bridge as ui, offline_engine as engine, project as project
@@ -82,23 +99,46 @@ class MultiGame(unittest.TestCase):
                 from test_version_index import shard_bytes
                 self.assertEqual(cfg.steam,client)
                 self.assertEqual(cfg.root,game)
-                self.assertEqual(cfg.catalog(client),{'393380':'Squad','98765':'Unrelated'})
-                self.assertEqual(cfg.home.name,'393380')
-                self.assertEqual(cfg.backups.name,'393380')
+                self.assertEqual(cfg.catalog(client),{app:title,'98765':'Unrelated'})
+                self.assertEqual(cfg.home.name,app)
+                self.assertEqual(cfg.backups.name,app)
+                if crimson:
+                    # A pending title sorts ahead of other pending games when its staging estimate exceeds free space.
+                    unrelated.write_text('"appid" "98765" "installdir" "Unrelated" "name" "AAA" "StateFlags" "550"')
+                    with patch.object(cfg.shutil,'disk_usage') as usage:
+                        usage.return_value.free=80*2**30
+                        games,states=cfg.scan(client)
+                        self.assertEqual(list(games),[app,'98765'])
+                        self.assertEqual(states,{app:'large','98765':'pending'})
+                        usage.return_value.free=200*2**30
+                        self.assertEqual(cfg.scan(client)[1][app],'pending')
+                        acf.write_text(text.replace('"BytesStaged" "0"','"BytesStaged" "99"'))
+                        self.assertEqual(cfg.scan(client)[1][app],'active')
+                        acf.write_bytes(original)
+                    unrelated.write_bytes(untouched)
                 cfg.validate_paths()
                 cfg.home.mkdir(parents=True)
                 shard=client/'appcache'/'appinfo'/'appinfo_cd.vdf';shard.parent.mkdir(parents=True)
                 # Other Steam titles may use arbitrary depot IDs unrelated to their App ID.
-                shard.write_bytes(shard_bytes(393380,'222','201',depot=456789))
-                acf.write_text(text.replace('393381','456789'))
-                self.assertEqual(sm.parts()['depots'][0]['depot'],456789)
-                acf.write_bytes(original)
-                shard.write_bytes(shard_bytes(393380,'222','201'))
+                if crimson:
+                    # Simulate Steam's full public list with non-installed Mac, language and DLC depots.
+                    extra={3321462:'999',3321463:'301',3321464:'888',5001841:'777'}
+                    shard.write_bytes(shard_bytes(int(app),'222','201',depot=main,extra=extra))
+                    self.assertEqual([d['depot'] for d in sm.parts()['depots']],[3321461,3321463])
+                else:
+                    shard.write_bytes(shard_bytes(int(app),'222','201',depot=456789))
+                    acf.write_text(text.replace(str(main),'456789'))
+                    self.assertEqual(sm.parts()['depots'][0]['depot'],456789)
+                    acf.write_bytes(original)
+                    shard.write_bytes(shard_bytes(int(app),'222','201'))
                 with patch.object(ui,'proc',return_value=True):
-                    self.assertEqual(ui.status()['mode'],'available')
+                    status=ui.status()
+                    self.assertEqual(status['mode'],'available')
+                    self.assertEqual(status['stageBytes'],hdr['BytesToStage'])
+                    self.assertEqual(status['appid'],app)
                 for bad in ('../x',r'..\evil',r'C:\test','Mods\\x','save.sav',r'SquadGame\Saved\Config\x',r'SquadGame\CON'):
                     with self.assertRaises(RuntimeError):pf.game_file(bad)
-                for change in (text.replace('"550"','"6"'),text+' "SharedDepots" { "42" "1" }',text.replace('"393380"','"98765"')):
+                for change in (text.replace('"550"','"6"'),'"SharedDepots" { "42" "1" } '+text,text.replace(app,'98765')):
                     acf.write_text(change)
                     with self.assertRaises(RuntimeError):sm.parts()
                 acf.write_bytes(original)
@@ -117,7 +157,7 @@ class MultiGame(unittest.TestCase):
                 def send(args,**kwargs):
                     for i in range(5,len(args),4):
                         cmd,appid,dep,digest=args[i:i+4]
-                        self.assertEqual((cmd,appid,dep),('+download_chunk','393380','393381'))
+                        self.assertEqual((cmd,appid,dep),('+download_chunk',app,str(main)))
                         (blocks.out/f'{appid}_{dep}_{digest}.chunk').write_bytes(payload.pop(digest))
                 with patch.object(blocks,'proc',return_value=True),patch.object(blocks.subprocess,'run',side_effect=send):
                     blocks.main()
@@ -125,24 +165,24 @@ class MultiGame(unittest.TestCase):
                 vb.verify()
                 with patch.object(engine,'quiet'):
                     with patch.object(engine,'patch_one',side_effect=InterruptedError),self.assertRaises(InterruptedError):engine.run()
-                    self.assertEqual(cfg.interrupted(),'393380')
+                    self.assertEqual(cfg.interrupted(),app)
                     self.assertEqual(acf.read_bytes(),original)
                     engine.run()
                     self.assertEqual(cfg.interrupted(),'')
                     self.assertEqual((game/path).read_bytes(),b+a+c)
                     self.assertFalse((game/'obsolete.dat').exists())
-                    self.assertEqual((game/'SquadGame.exe').read_bytes(),b'new')
+                    self.assertEqual((game/exe).read_bytes(),b'new')
                     self.assertIn('"buildid" "222"',acf.read_text())
                     self.assertIn('"manifest" "201"',acf.read_text())
-                    self.assertTrue((vault/'appmanifest_393380.original.acf').is_file())
+                    self.assertTrue((vault/f'appmanifest_{app}.original.acf').is_file())
                     self.assertTrue(ui.summary()['matching'])
                     engine.run(True)
                 self.assertEqual((game/path).read_bytes(),a+b)
                 self.assertEqual(acf.read_bytes(),original)
                 self.assertEqual((other/'SquadGame.exe').read_bytes(),b'unrelated')
                 self.assertEqual(unrelated.read_bytes(),untouched)
-                (apps/'appmanifest_567.acf').write_text('"appid" "567" "installdir" "Squad"')
-                self.assertNotIn('393380',cfg.catalog(client))
+                (apps/'appmanifest_567.acf').write_text(f'"appid" "567" "installdir" "{title}"')
+                self.assertNotIn(app,cfg.catalog(client))
                 with self.assertRaises(RuntimeError):cfg.validate_paths()
 
 if __name__=='__main__':unittest.main(verbosity=2)
