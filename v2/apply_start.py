@@ -36,7 +36,7 @@ def safe_exit():
     subprocess.Popen([str(steam/'steam.exe'),'-shutdown'],cwd=steam,startupinfo=si,**steam_io())
     wait_for_steam_exit()
 
-def start():
+def start(*,repair_id=None):
     meta=audit()
     if (vault/'write'/'transaction.json').exists() and finish_interrupted_commit(meta):
         print('已恢复完整的版本记录。可手动启动 Steam。')
@@ -61,7 +61,7 @@ def start():
         inspect_old(meta,acf.read_bytes())
         check(not list((acf.parent/'downloading'/'2399830').glob('**/*')),'another download in progress')
     print('Steam closed. Checking local files and cached blocks.',flush=True)
-    run()
+    run(repair_id=repair_id)
     print('Starting Steam to check new build',flush=True)
     try:
         subprocess.Popen([str(steam/'steam.exe'),'-silent'],cwd=steam,**steam_io())

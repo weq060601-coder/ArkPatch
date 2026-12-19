@@ -32,9 +32,13 @@ def valid(f,size,h):
     except (FileNotFoundError,PermissionError):return False
 def main():
     meta=audit()
-    cache.mkdir(exist_ok=True)
     needed={}
     for row in meta['files']:needed.update(unique(load(row)))
+    transfer(meta,needed)
+
+def transfer(meta,needed,*,repair=False):
+    stage='下载旧版修复块' if repair else '下载补丁'
+    cache.mkdir(exist_ok=True)
     todo={}
     check(cache.resolve()==cache,'缓存路径指向其他目录')
     for ix,(f,(size,h)) in enumerate(needed.items()):
@@ -48,18 +52,20 @@ def main():
         todo[src]=(f,depot,h,size)
     total=len(needed)
     print('Steam blocks',total,'pending',len(todo),'cache bytes',sum(x[0] for x in needed.values()),flush=True)
-    check(shutil.disk_usage(cache).free>sum(x[3] for x in todo.values())+2**31,'low cache space')
-    started=last=time.monotonic()
     amount=sum(x[3] for x in todo.values())
+    check(shutil.disk_usage(cache).free>amount+2**31,'low cache space')
+    if out.drive.lower()!=cache.drive.lower():
+        check(shutil.disk_usage(out.anchor).free>amount+2**31,'Steam 所在磁盘空间不足，已保留缓存。')
+    started=last=time.monotonic()
     finished=0
-    progress('下载补丁',f'已缓存 {total-len(todo)} / {total} 块',0,amount,force=True)
+    progress(stage,f'已缓存 {total-len(todo)} / {total} 块',0,amount,force=True)
     previously={p for p in todo if p.exists()}
     for attempt in range(4):
         pending=list(todo);active={}
         while pending or active:
             checkpoint()
             now=time.monotonic()
-            progress('下载补丁',f'已校验 {total-len(todo):,} / {total:,} 块   ·   第 {attempt+1} 轮',finished,amount,finished/max(.1,now-started))
+            progress(stage,f'已校验 {total-len(todo):,} / {total:,} 块   ·   第 {attempt+1} 轮',finished,amount,finished/max(.1,now-started))
             for src in list(active):
                 f,depot,h,n=todo[src]
                 if valid(src,n,h):
@@ -96,6 +102,8 @@ def main():
         if not todo:break
         print('retry',len(todo),'missing blocks',flush=True)
     print('verified',total-len(todo),'/',total,'elapsed',int(time.monotonic()-started),'s',flush=True)
+    if todo and repair:
+        raise RuntimeError(f'Steam 未能提供 {len(todo)} 个旧版数据块。旧块可能已下架，或客户端暂时无法下载。尚未写入游戏，已保留通过校验的块。请检查网络和登录状态，再点「扫描修复」。')
     check(not todo,f'还有 {len(todo)} 个数据块下载失败，已保留校验通过的块。请检查 Steam 登录和网络后继续。')
     progress('下载完成',f'{total:,} 个数据块已就绪',amount,amount,force=True)
 if __name__=='__main__':main()
