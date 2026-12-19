@@ -11,15 +11,19 @@ A Windows utility for applying eligible **ARK: Survival Ascended** updates in pl
 
 ## 下载便携版
 
-[下载 ArkPatch v2.1.3 Windows x64 便携版](https://github.com/weq060601-coder/ArkPatch/releases/download/v2.1.3/ArkPatch-v2.1.3-win-x64.zip) · [发布说明与 SHA-256 校验文件](https://github.com/weq060601-coder/ArkPatch/releases/tag/v2.1.3)
+[下载 ArkPatch v2.1.4 Windows x64 便携版](https://github.com/weq060601-coder/ArkPatch/releases/download/v2.1.4/ArkPatch-v2.1.4-win-x64.zip) · [发布说明与 SHA-256 校验文件](https://github.com/weq060601-coder/ArkPatch/releases/tag/v2.1.4)
 
 将整个 ZIP 解压到本地目录，双击 **ArkPatch.exe**。请保留同目录的 `runtime` 和 `v2` 文件夹。便携版内置 Python 3.13，使用 Windows 的 .NET Framework 4.8。GitHub 自动提供的 Source code 压缩包仅包含源码。
 
-## v2.1.3 校验和 Steam 退出修复
+## v2.1.4 旧版校验和 Steam 退出
 
-旧版校验失败时会显示具体的游戏相对文件，并进入「需重新计算」状态。补丁缓存会保留，旧方案和恢复材料会移入任务目录中的失败归档。请先保持 Steam 暂停，再点击「重新计算更新方案」。如果同一个文件仍失败，通常表示文件被模组、其他更新程序或损坏内容改动，需要先处理文件来源。
+旧版校验失败时，请先看提示中的文件名。保持游戏关闭和 Steam 更新暂停，核对或还原同一旧版本的原文件，再点「复查该文件」。复查只读取这一个游戏文件，发现异常数据块会显示起始字节。程序保留补丁缓存和恢复材料，单文件复查通过后，点「继续更新」仍会完整校验旧版。
 
-退出 Steam 时，程序会等待客户端真正关闭。若 Steam 显示确认窗口，请在 Steam 中确认退出，更新器会继续等待，任务不会回到首页要求重新开始。超时只会停止在写入前，不会强制结束 Steam。
+没有同版原文件时，先独立备份存档和自定义文件。确认没有未完成写入后，可用 Steam 验证游戏文件完整性。Steam 可能直接启动更新并占用额外空间。请勿删除大型资源文件、篡改安装记录或跳过校验。
+
+进入「退出 Steam」后，请在 Steam 中确认退出并保持更新器开启。检测到客户端已关闭会自动继续。等待时可安全暂停，超过 15 分钟仍未关闭会在写入前暂停。上次已下载完整补丁且清单仍可用时，可保持 Steam 关闭点「继续更新」。若提示缺块，再登录 Steam 并保持游戏更新暂停。
+
+点「导出诊断」可以保存故障类型、符合格式要求的文件名及已定位的异常块偏移。报告不含个人目录或完整日志。
 
 ## v2.1.2 路径和分支修复
 
@@ -67,7 +71,7 @@ Set-Location ArkPatch
 4. 下载和旧版校验完成后，程序请求 Steam 正常退出。写入和回读期间保持电脑通电，勿打开 Steam 或游戏。需要暂停时，请等待 **安全暂停** 完成。
 5. 所有新增和修改文件通过整文件 SHA-1 回读、并确认应移除的路径已不存在后，程序才会提交安装记录并尝试重启 Steam。
 
-**中断后**，重新打开同一份 ArkPatch。若提示恢复写入，请保持 Steam 关闭，保留缓存和备份目录。若提示继续下载，请先启动并登录 Steam。遇到校验失败或路径变化时，先保留现场，避免反复尝试写入。
+**中断后**，重新打开同一份 ArkPatch。若提示恢复写入，请保持 Steam 关闭，保留缓存和备份目录。提示缺少下载块时，请先启动并登录 Steam。遇到校验失败或路径变化时，先保留现场，避免反复尝试写入。
 
 ## 构建便携版
 

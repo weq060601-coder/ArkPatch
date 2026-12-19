@@ -102,9 +102,6 @@ def preview(meta):
 def prepare(meta):
     work,v=open_project(meta)
     check(not (v/'write'/'transaction.json').exists(),'已有写入进度，不能重建此任务')
-    failed=work/'verify-error.json'
-    if failed.is_file():
-        quarantine_failed(work,v)
     for folder in (work,v):folder.mkdir(exist_ok=True,parents=True)
     snap_saves(v.parent/('saves-'+time.strftime('%Y%m%d-%H%M%S')+'-'+str(time.time_ns()%10000000)))
     for d in meta['depots']:
@@ -134,12 +131,3 @@ def prepare(meta):
     statefile(settings,{'job':jobid(meta),'hash':hashlib.sha256(content).hexdigest(),
                         'game':str(root),'backups':str(backups),'record':str(acf)})
     print('恢复数据保存在',v)
-
-def quarantine_failed(work,v):
-    stamp=time.strftime('%Y%m%d-%H%M%S')+'-'+str(time.time_ns()%1000000)
-    for base in (work,v):
-        archive=base/('failed-'+stamp)
-        archive.mkdir(exist_ok=True)
-        for item in list(base.iterdir()):
-            if item == archive or item.name=='patch-cache':continue
-            shutil.move(str(item),str(archive/item.name))

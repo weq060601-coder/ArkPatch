@@ -1,8 +1,19 @@
-# ArkPatch v2.1.3 · Windows x64 预览版
+# ArkPatch v2.1.4 · Windows x64 预览版
 
-**下载 ArkPatch-v2.1.3-win-x64.zip**，完整解压后双击 **ArkPatch.exe**。保留同目录的 runtime 和 v2 文件夹。Windows 需要 .NET Framework 4.8，便携版已包含 Python 3.13.17 和对应的许可文件。
+**下载 ArkPatch-v2.1.4-win-x64.zip**，完整解压后双击 **ArkPatch.exe**。保留同目录的 runtime 和 v2 文件夹。Windows 需要 .NET Framework 4.8，便携版已包含 Python 3.13.17 和对应的许可文件。
 
-## v2.1.3 修复两项兼容性问题
+## v2.1.4 校验与退出修复
+
+- 修复旧版校验失败后反复重跑的问题。先校验旧文件，再请求缺少的补丁块。校验失败后保留缓存，可单独复查故障文件。完整校验仍是写入前提。
+- 退出 Steam 时显示等待时长。请在 Steam 中确认退出并保留更新器窗口。支持安全暂停，等待超过 15 分钟会自动暂停。缓存和清单齐全时，已创建的任务可在 Steam 关闭时继续。
+- 导出诊断新增故障类型、符合格式要求的游戏文件名和已定位的异常块偏移，排除完整路径。
+
+校验不通过时，请核对或还原同一版本的原文件。没有同版原文件时，可在确认未开始写入、独立备份存档和自定义文件后，用 Steam 验证完整性。Steam 可能直接启动更新并需要额外空间。请勿直接删除资源文件。
+
+**升级提示**　请使用同一产品线的便携包，完整解压到新目录。仅在旧程序已退出且尚未开始写入时接续旧任务。若显示「恢复写入」，保持 Steam 关闭，用原版本完成恢复。
+- 修正方舟版主界面版本标签。v2.1.3 的界面误显示 v2.1.2。
+
+## 包含 v2.1.2 的兼容性改进
 
 - 修复空 BetaKey 和 public 被误判为测试分支的问题。首页、方案计算、下载和写入前统一核对分支。真实测试分支、冲突记录和版本不一致仍会被拦截。
 - 支持通过验证的本地目录联接和路径别名。方舟目录单独迁移后，仍会在原 Steam 库查找安装记录。拒绝网络盘、失效链接和被重定向的待更新文件。
@@ -36,7 +47,7 @@
 在下载目录用 PowerShell 执行下列命令，将输出的 SHA-256 与同页的 SHA256SUMS.txt 比对。
 
 ```powershell
-Get-FileHash -Algorithm SHA256 .\ArkPatch-v2.1.3-win-x64.zip
+Get-FileHash -Algorithm SHA256 .\ArkPatch-v2.1.4-win-x64.zip
 ```
 
 [使用说明](https://github.com/weq060601-coder/ArkPatch/blob/main/使用说明.txt) · [反馈问题](https://github.com/weq060601-coder/ArkPatch/issues)

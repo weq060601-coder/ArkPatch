@@ -1,6 +1,6 @@
 ﻿# Build a Windows x64 portable archive with a pinned Python embeddable runtime.
 $ErrorActionPreference = 'Stop'
-$version = '2.1.3'
+$version = '2.1.4'
 $pythonVersion = '3.13.17'
 $pythonSha = '9e35319bffedab8b36ad44d8f377cb4f1733bcec257a0b6d04d94f01486ddb38'
 $bundle = "ArkPatch-v$version-win-x64"

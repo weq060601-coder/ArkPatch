@@ -1,65 +1,136 @@
-"""Regression tests for the two reported v2.1.2 workflows."""
-import tempfile
+"""Regressions for old UCAS failures and the Steam exit / continue loop."""
+from unittest.mock import patch,Mock
 import unittest
-from pathlib import Path
-from unittest.mock import patch
 import apply_start as starter
 import bridge as ui
-import project as pj
+import offline_engine as eng
+import steam_manifest as sm
+import test_v2
 from verify_build import VerificationError
 
 
 class IncidentTests(unittest.TestCase):
-    def test_old_hash_failure_requires_a_new_plan(self):
-        row={'name':r'ShooterGame\Content\chunk0-Windows.ucas'}
-        result=ui.classify(dict(flags=550,build='111',target='222',result='0',latest='222',touched=False),
-                           True,False,dict(job='111-222',code='hash',name=row['name']))
-        self.assertEqual(result[0],'available')
-        self.assertIn('chunk0-Windows.ucas',result[2])
-        self.assertIn('重新计算',result[1])
+    fixture=test_v2.Tests.fixture
 
-    def test_verification_error_keeps_relative_diagnostic(self):
-        error=VerificationError('hash',r'ShooterGame\Content\chunk0-Windows.ucas','a'*40,'b'*40)
-        self.assertIn('chunk0-Windows.ucas',str(error))
-        self.assertNotIn('H:',str(error))
-        self.assertEqual((error.code,error.expected,error.actual),('hash','a'*40,'b'*40))
+    def test_hash_failure_blocks_download_and_retry_until_original_restored(self):
+        def exercise(meta,arr,original):
+            row=meta['files'][0]
+            file=eng.root/row['name']
+            original_file=file.read_bytes()
+            saved_blocks=list(eng.cache.glob('*.bin'))
+            second=len(arr[row['name']][0][0])
+            bad=bytearray(original_file)
+            bad[second]^=1
+            file.write_bytes(bad)
+            verified=eng.workspace/'old-verified.json'
+            verified.unlink()
+            with (patch.object(ui,'open_project',return_value=(eng.workspace,eng.vault)),
+                  patch.object(ui,'parts',return_value=meta),patch.object(ui,'require_safe'),
+                  patch.object(ui,'manifest_status',side_effect=lambda r,*s:s),
+                  patch.object(ui,'emit') as emit,patch.object(ui,'fetch') as fetch,
+                  patch.object(ui,'start') as start,patch.object(ui,'launch_worker') as launch):
+                with self.assertRaises(VerificationError) as err:ui.worker('111-222')
+                self.assertEqual(err.exception.code,'hash')
+                status=ui.status()
+                self.assertEqual(status['mode'],'repair')
+                self.assertEqual(status['failureFile'],file.name)
+                with self.assertRaises(RuntimeError):ui.execute('continue','111-222')
+                with self.assertRaises(VerificationError):ui.execute('recheck','111-222')
+                status=ui.status()
+                self.assertEqual((status['failureCode'],status['failureOffset']),('chunk',second))
+                self.assertEqual(file.read_bytes(),bad)
+                file.write_bytes(original_file)
+                ui.execute('recheck','111-222')
+                emit.assert_called_once_with('rechecked')
+                self.assertFalse(verified.exists())
+                self.assertEqual(ui.status()['mode'],'continue')
+                launch.assert_not_called();fetch.assert_not_called();start.assert_not_called()
+                self.assertEqual(eng.acf.read_bytes(),original)
+                self.assertTrue(all(f.exists() for f in saved_blocks))
+                self.assertFalse((eng.vault/'write'/'transaction.json').exists())
+        self.fixture(exercise)
 
-    def test_failed_plan_is_archived_but_download_cache_remains(self):
-        with tempfile.TemporaryDirectory(prefix='ark-failed-') as tmp:
-            root=Path(tmp)
-            work=root/'work';vault=root/'vault';cache=work/'patch-cache'
-            cache.mkdir(parents=True);vault.mkdir()
-            (work/'verify-error.json').write_text('{}')
-            (work/'old-verified.json').write_text('{}')
-            (vault/'index.json').write_text('{}')
-            (vault/'plan-0.json').write_text('{}')
-            (vault/'old-2399831').mkdir()
-            (cache/'block.bin').write_bytes(b'keep')
-            pj.quarantine_failed(work,vault)
-            self.assertTrue((cache/'block.bin').is_file())
-            self.assertFalse((work/'verify-error.json').exists())
-            self.assertFalse((vault/'index.json').exists())
-            archives=list(work.glob('failed-*'))+list(vault.glob('failed-*'))
-            self.assertEqual(len(archives),2)
-            self.assertTrue(any((a/'verify-error.json').is_file() for a in archives))
-            self.assertTrue(any((a/'index.json').is_file() for a in archives))
+    def test_legacy_marker_stale_job_and_write_recovery_precedence(self):
+        def exercise(meta,arr,original):
+            failure=dict(job='111-222',name=meta['files'][0]['name'],code='hash')
+            marker=eng.workspace/'verify-error.json'
+            eng.statefile(marker,failure)
+            self.assertEqual(ui.status()['mode'],'repair')
+            self.assertEqual(ui.classify({},True,True,failure)[0],'resume')
+            self.assertEqual(ui.classify(dict(beta=True),True,False,failure)[0],'branch')
+            self.assertEqual(ui.classify(dict(flags=550,touched=True),True,False,failure)[0],'waiting')
+            for values in [dict(job='111-333'),dict(index='x'),dict(name=r'C:\private\file.ucas')]:
+                eng.statefile(marker,dict(failure,**values))
+                self.assertIsNone(ui.verification_failure(meta))
+        self.fixture(exercise)
 
-    def test_wait_for_steam_exit_continues_after_user_closes_client(self):
-        calls=[]
-        with patch.object(starter,'proc',side_effect=[True,True,False]), \
-             patch.object(starter,'quiet',side_effect=lambda: calls.append('quiet')), \
-             patch.object(starter.events,'progress',side_effect=lambda *a,**k:calls.append((a,k))), \
-             patch.object(starter.time,'sleep',side_effect=lambda _:None):
-            starter.wait_for_steam_exit(timeout=3)
-        self.assertEqual(calls[-1],'quiet')
-        self.assertTrue(any(isinstance(x,tuple) and x[0][0]=='退出 Steam' for x in calls))
+    def test_missing_and_resized_files_reported(self):
+        def exercise(meta,arr,original):
+            file=eng.root/meta['files'][0]['name']
+            for why in ('size','missing'):
+                if why=='size':file.write_bytes(b'truncated')
+                else:file.unlink()
+                with self.assertRaises(VerificationError) as err:ui.verify_source(meta)
+                self.assertEqual(err.exception.code,why)
+                self.assertEqual(ui.status()['failureCode'],why)
+                self.assertEqual(eng.acf.read_bytes(),original)
+        self.fixture(exercise)
 
-    def test_wait_for_steam_exit_has_a_clear_timeout(self):
-        with patch.object(starter,'proc',return_value=True), \
-             patch.object(starter.time,'monotonic',side_effect=[0,4]), \
-             patch.object(starter.events,'progress'), \
-             self.assertRaisesRegex(RuntimeError,'Steam 仍在运行'):
-            starter.wait_for_steam_exit(timeout=3)
+    def test_cached_continue_without_running_steam_commits_only_after_validation(self):
+        def exercise(meta,arr,original):
+            with (patch.object(ui,'open_project',return_value=(eng.workspace,eng.vault)),
+                  patch.object(ui,'parts',return_value=meta),patch.object(sm,'parts',return_value=meta),
+                  patch.object(ui,'proc',return_value=False),patch.object(starter,'proc',return_value=False),
+                  patch.object(ui.cfg,'validate_paths'),patch.object(ui,'quiet'),patch.object(starter,'quiet'),
+                  patch.object(ui,'fetch') as fetch,patch.object(ui,'require_safe') as online,
+                  patch.object(ui,'verify',wraps=ui.verify) as verify,patch.object(ui,'emit') as emit,
+                  patch.object(starter.subprocess,'Popen') as restart):
+                ui.worker('111-222')
+                verify.assert_called_once()
+                fetch.assert_not_called();online.assert_not_called()
+                restart.assert_called_once()
+                self.assertEqual(emit.call_args.args[0],'completed')
+                self.assertTrue((eng.vault/'write'/'complete.json').is_file())
+                for f,(_,after) in arr.items():self.assertEqual((eng.root/f).read_bytes(),b''.join(after))
+        self.fixture(exercise)
+
+    def test_no_offline_commit_with_missing_or_changed_inputs(self):
+        def exercise(meta,arr,original):
+            f=next(eng.cache.glob('*.bin'));data=f.read_bytes();f.unlink()
+            with (patch.object(ui,'open_project',return_value=(eng.workspace,eng.vault)),
+                  patch.object(ui,'parts',return_value=meta),patch.object(ui,'proc',return_value=False),
+                  patch.object(ui,'quiet'),patch.object(ui,'start') as start,patch.object(ui,'fetch') as fetch):
+                with self.assertRaisesRegex(RuntimeError,'补丁缓存不全'):ui.worker('111-222')
+                f.write_bytes(data)
+                game=eng.root/meta['files'][0]['name']
+                game.write_bytes(b'!'*game.stat().st_size)
+                with self.assertRaises(VerificationError):ui.worker('111-222')
+                start.assert_not_called();fetch.assert_not_called()
+                self.assertEqual(eng.acf.read_bytes(),original)
+        self.fixture(exercise)
+
+    def test_wait_across_old_timeout_and_transient_steam_restart(self):
+        clock=Mock();clock.monotonic.side_effect=[0,10,190,215]
+        with (patch.object(starter,'time',clock),patch.object(starter,'proc',side_effect=[True,True,False,True,False,False]),
+              patch.object(starter,'quiet') as quiet,patch.object(starter.events,'checkpoint'),
+              patch.object(starter.events,'progress') as progress):
+            starter.wait_for_steam_exit()
+            quiet.assert_called_once()
+            self.assertIn('215 秒',progress.call_args.args[1])
+            self.assertTrue(progress.call_args.kwargs.get('can_pause',True))
+
+    def test_abandoned_wait_stops_before_writing(self):
+        clock=Mock();clock.monotonic.side_effect=[0,901]
+        with (patch.object(starter,'time',clock),patch.object(starter,'proc',return_value=True),
+              patch.object(starter.events,'checkpoint'),self.assertRaises(ui.Paused)):
+            starter.wait_for_steam_exit()
+
+    def test_steam_wait_can_pause(self):
+        with (patch.object(starter,'proc',return_value=True),patch.object(starter,'quiet') as quiet,
+              patch.object(starter.events,'checkpoint',side_effect=ui.Paused('pause')),
+              self.assertRaises(ui.Paused)):
+            starter.wait_for_steam_exit()
+        quiet.assert_not_called()
 
 
 if __name__=='__main__':unittest.main(verbosity=2)
