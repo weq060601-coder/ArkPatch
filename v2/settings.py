@@ -134,7 +134,7 @@ def configured():
     except (OSError, ValueError) as exc:
         raise PathIssue('cache','unavailable') from exc
     if (not isinstance(s, dict) or not isinstance(s.get('job'), str) or not isinstance(s.get('hash'), str)
-            or not re.fullmatch(r"[0-9]+-[0-9]+", s['job']) or not re.fullmatch("[0-9a-f]{64}", s['hash'])):
+            or not re.fullmatch(r"[0-9]+-[0-9]+(?:-r[1-9][0-9]{0,5})?", s['job']) or not re.fullmatch("[0-9a-f]{64}", s['hash'])):
         raise PathIssue('cache', 'unsafe')
     if not isinstance(s.get('game'), str) or Path(s['game']) != root:
         raise PathIssue('game', 'changed')

@@ -3,8 +3,8 @@ import os,sys,time,json,re,hashlib,shutil
 from pathlib import Path
 from settings import home,backups,settings,acf,root
 from steam_manifest import parts,read_manifest,compare
-from steam_blocks import steam
-from preflight import check,unique
+from steam_blocks import steam,valid
+from preflight import check,unique,safe_block
 from offline_engine import durable,statefile,saved,state,digest
 from layout import layout
 import events
@@ -44,13 +44,51 @@ def generate(meta):
         yield from compare(old,new,dep)
 def jobid(meta):
     return meta['build']+'-'+meta['target']
+def folder_id(meta):
+    cycle=meta.get('cycle',0)
+    check(type(cycle) is int and 0<=cycle<1000000,'任务编号异常')
+    return jobid(meta)+(f'-r{cycle}' if cycle else '')
+
 def open_project(meta):
-    key=jobid(meta)
+    key=folder_id(meta)
     ws=home/key
     dest=backups/('Patch-'+key)/'recovery'
     for x in (ws,dest):
         check(x.resolve()==x,'Linked jobs folder')
     return ws,dest
+def choose_cycle(meta):
+    # Never move, truncate or reuse a completed transaction. Its workspace
+    # and vault remain a pair, even if the next preparation is interrupted.
+    visited=set()
+    while True:
+        _,v=open_project(meta)
+        check(v not in visited,'恢复目录重复。')
+        visited.add(v)
+        done=v/'write'/'complete.json'
+        undo=v/'undo'/'complete.json'
+        if not done.exists() and not undo.exists():
+            check(not any((v/phase/'transaction.json').exists() for phase in ('write','undo')),
+                  '已有写入进度，不能重建此任务')
+            # Without an index this can only be a pre-activation preparation.
+            # saved() still requires every previously generated plan to match.
+            if not (v/'index.json').exists():return
+            # A superseded plan has no transaction.
+            # Keep its plans and old blocks intact when replanning this build.
+            meta['cycle']=meta.get('cycle',0)+1
+            continue
+        check(done.is_file() and undo.is_file(),'该版本已有完成记录，请检查 Steam 安装状态。')
+        content=(v/'index.json').read_bytes()
+        previous=json.loads(content)
+        expected=hashlib.sha256(content).hexdigest()
+        check(folder_id(previous)==folder_id(meta) and previous.get('game')==meta.get('game')
+              and previous.get('appid')==meta.get('appid'),'旧任务与当前游戏不符。')
+        for record in (done,undo):
+            final=state(record,{})
+            check(final.get('index')==expected and not final.get('active') and not final.get('repairing')
+                  and set(final.get('files',{}))=={r['name'] for r in previous['files']}
+                  and state(record.parent/'transaction.json',{})==final,'旧任务尚未完整结束，请保留恢复目录。')
+        meta['cycle']=meta.get('cycle',0)+1
+
 def required_volumes(locations):
     # Multiple roles may share a drive. Sum the data and keep the largest margin.
     needs={}
@@ -61,6 +99,7 @@ def required_volumes(locations):
     return needs
 
 def preview(meta):
+    choose_cycle(meta)
     added={};removed={};extra=total=protect=0;seen=set()
     created=deleted=0
     savebytes=sum(item.stat().st_size for sub in ('Config','SavedArksLocal','SaveGames','LocalProfiles')
@@ -100,8 +139,12 @@ def preview(meta):
         check(shutil.disk_usage(volume).free>need+margin*2**30,f'{volume} 没有足够的临时空间和安全余量。')
     return dict(files=len(seen),created=created,deleted=deleted,modified=len(seen)-created-deleted,blocks=len(added),unpacked=new,write=total,old=old,protect=protect,saves=savebytes,space=sizes)
 def prepare(meta):
+    selected=folder_id(meta)
+    choose_cycle(meta)
+    check(selected==folder_id(meta),'任务目录已变化，请重新计算并确认。')
     work,v=open_project(meta)
-    check(not (v/'write'/'transaction.json').exists(),'已有写入进度，不能重建此任务')
+    check(not any((v/phase/name).exists() for phase in ('write','undo') for name in ('transaction.json','complete.json')),
+          '已有写入进度，不能重建此任务')
     for folder in (work,v):folder.mkdir(exist_ok=True,parents=True)
     snap_saves(v.parent/('saves-'+time.strftime('%Y%m%d-%H%M%S')+'-'+str(time.time_ns()%10000000)))
     for d in meta['depots']:
@@ -127,12 +170,15 @@ def prepare(meta):
                     # Full verification will propose repair before any game write.
                     meta['pendingRecovery']=True
                     continue
-                saved(folder/(h+'.bin'),b)
+                dest=folder/(h+'.bin')
+                if not valid(safe_block(dest),n,h):
+                    durable(dest,b)
+                    check(valid(safe_block(dest),n,h),'旧版恢复块回读失败。')
         print('已保护',p['name'])
     check(meta['files'],'Empty')
     content=json.dumps(meta,ensure_ascii=False).encode('utf-8')
     saved(v/'index.json',content)
     check(not (v/'write'/'transaction.json').exists(),'任务状态变更')
-    statefile(settings,{'job':jobid(meta),'hash':hashlib.sha256(content).hexdigest(),
+    statefile(settings,{'job':folder_id(meta),'hash':hashlib.sha256(content).hexdigest(),
                         'game':str(root),'backups':str(backups),'record':str(acf)})
     print('恢复数据保存在',v)

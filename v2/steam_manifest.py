@@ -37,6 +37,44 @@ def require_public(text):
     check(branch_state(text) in ('default','empty','public'),
           '无法确认公开分支，请检查 Steam 游戏属性中的测试版设置。')
 
+def acf_fields(raw):
+    # Compare the actual AppState tree, including unknown fields. Do not
+    # strip matching words out of paths, nested config or duplicate keys.
+    tokens=iter(m[0] for m in _tokens.finditer(raw.decode('utf-8-sig')) if not m[0].startswith('//'))
+    def read_group(depth):
+        check(depth<32,'Steam state changed: depth')
+        result={}
+        for key in tokens:
+            if key=='}':
+                check(depth,'Steam state changed: group')
+                return result
+            check(len(key)>=2 and key.startswith('"') and key.endswith('"'),'Steam state changed: key')
+            key=key[1:-1].casefold()
+            value=next(tokens,None)
+            check(key not in result and value is not None,'Steam state changed: duplicate or missing field')
+            if value=='{':result[key]=read_group(depth+1)
+            else:
+                check(len(value)>=2 and value.startswith('"') and value.endswith('"'),'Steam state changed: value')
+                result[key]=value[1:-1]
+        check(depth==0,'Steam state changed: truncated group')
+        return result
+    tree=read_group(0)
+    check(isinstance(tree.get('appstate'),dict),'Steam state changed: AppState')
+    return tree
+
+
+def same_commit(raw,expected):
+    def stable(data):
+        tree=acf_fields(data)
+        fields=tree['appstate']
+        for key in ('lastupdated','lastplayed','scheduledautoupdate'):
+            if key in fields:
+                value=fields.pop(key)
+                check(isinstance(value,str) and re.fullmatch('[0-9]+',value),'Steam state changed: '+key)
+        return tree
+    return stable(raw)==stable(expected)
+
+
 def number(data,i):
     n=0
     for shift in range(0,70,7):

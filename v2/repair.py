@@ -13,7 +13,7 @@ import events
 import offline_engine as eng
 import settings as cfg
 import steam_blocks
-from preflight import check, load
+from preflight import check, load, safe_block as safe
 from project import required_volumes
 from verify_build import chunks, statinfo
 
@@ -21,13 +21,6 @@ from verify_build import chunks, statinfo
 def fingerprint(scan):
     raw=json.dumps(scan,sort_keys=True,separators=(',',':')).encode()
     return hashlib.sha256(raw).hexdigest()
-
-
-def safe(path):
-    check(path.resolve()==path and not path.is_symlink() and
-          (not os.path.lexists(path) or (path.is_file() and path.stat().st_nlink==1)),
-          '修复材料路径异常，请检查备份和缓存目录。')
-    return path
 
 
 def locations(depot,h):
@@ -122,8 +115,9 @@ def estimate(meta,scan):
 
 
 def fill_recovery(meta,scan=None):
-    # A bad old-only block was deliberately omitted by project.prepare.
-    if not meta.get('pendingRecovery') and not scan:return
+    # Check every rollback source before the first transaction, including
+    # blocks that were intact at preparation but were subsequently damaged.
+    seen=set()
     for row in meta['files']:
         p=load(row)
         bad=dict(scan['bad'].get(p['name'],[])) if scan else {}
@@ -133,11 +127,16 @@ def fill_recovery(meta,scan=None):
                 if src>=0:continue
                 offset,n,h=p['old']['chunks'][i]
                 dest=safe(cfg.vault/f"old-{p['depot']}"/f'{h}.bin')
-                if dest.exists():continue  # check_cache will independently verify it.
+                if dest in seen:continue
+                seen.add(dest)
+                if len(seen)%32==1:events.progress('验证旧版恢复块',f'已检查 {len(seen)-1:,} 块')
+                if steam_blocks.valid(dest,n,h):continue
                 events.progress('补齐旧版恢复块',Path(p['name']).name)
                 data=replacement(p['depot'],n,h) if i in bad else eng.get_at(f,offset,n)
                 check(len(data)==n and eng.digest(data)==h,'旧版恢复块校验失败。')
-                eng.saved(dest,data)
+                dest.parent.mkdir(exist_ok=True)
+                eng.durable(safe(dest),data)
+                check(steam_blocks.valid(safe(dest),n,h),'旧版恢复块回读失败。')
 
 
 def stage(meta,scan):

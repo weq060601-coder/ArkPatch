@@ -6,6 +6,13 @@ from settings import root,acf,workspace,vault,cache,index_hash
 
 def check(ok,label):
     if not ok: raise RuntimeError(label)
+def safe_block(path):
+    check(path.resolve()==path and not path.is_symlink() and
+          (not os.path.lexists(path) or (path.is_file() and path.stat().st_nlink==1)),
+          '修复材料路径异常，请检查备份和缓存目录。')
+    return path
+
+
 def audit():
     data=(vault/'index.json').read_bytes()
     check(hashlib.sha256(data).hexdigest()==index_hash,'index mismatch')
