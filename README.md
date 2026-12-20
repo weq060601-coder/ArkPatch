@@ -1,6 +1,6 @@
 # ArkPatch · Steam 通用原地更新器
 
-**独立测试分支 test/universal-updater · v3.0.0-preview.7**
+**独立测试分支 test/universal-updater · v3.0.0-preview.8**
 
 从 Steam 游戏库选择已安装游戏，计算差量，复用现有文件内的旧数据块，通过本机 Steam 下载缺少的块。确认后执行原地更新，回读校验完成后才提交该游戏的安装记录。
 
@@ -9,6 +9,14 @@
 ![通用更新器界面，红色沙漠示例使用合成数据](v2/src/preview.png)
 
 [下载通用版 Windows x64 便携包](https://github.com/weq060601-coder/ArkPatch/releases/download/v3.0.0-preview.5/ArkPatch-v3.0.0-preview.5-win-x64.zip) · [预发布说明及校验文件](https://github.com/weq060601-coder/ArkPatch/releases/tag/v3.0.0-preview.5)
+
+## v3.0.0-preview.8 准备中断与下载重试
+
+- 准备时中断再遇到清单变化，重新计算会另建任务，保留上一轮材料。已开始写入的任务仍须先恢复。
+- 目标版本或任务目录改变后，可继续处理同一游戏、同一 Steam 目录中已记录文件标识的未完成块。兼容上一版按任务保存的请求记录。
+- 单个块仍被 Steam 占用时，其他块继续下载。每轮重试都会重新检查空间，达到四轮上限后提示稍后继续。
+- 替代块入库并校验后，核对隔离残片的文件标识、大小、时间和内容再回收。文件被替换、修改或缺少归属记录时会保留。仍被占用的残片会在后续下载时再尝试清理。
+- Steam 和缓存分盘时，确认框会列出 Steam 盘临时预留量，并在跨盘复制校验成功后尝试回收本次产生的临时块。
 
 ## v3.0.0-preview.7 中断恢复与按块重试
 
@@ -66,6 +74,7 @@ python -B -X utf8 v2/test_incidents.py
 python -B -X utf8 v2/test_repair.py
 python -B -X utf8 v2/test_same_build.py
 python -B -X utf8 v2/test_resilience.py
+python -B -X utf8 v2/test_retries.py
 ~~~
 
 ## 致谢与授权

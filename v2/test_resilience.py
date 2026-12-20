@@ -182,7 +182,10 @@ class Resilience(unittest.TestCase):
                     dl.transfer(m,needed)
                     dispatched.assert_called_once_with([(dep,h)])
                 self.assertEqual(f.read_bytes(),data)
-                self.assertEqual(next(dl.out.glob('*.partial')).read_bytes(),data[:10])
+                if crash:
+                    # No observed ID before a hard stop. Never dispose of uncertain data.
+                    self.assertEqual(next(dl.out.glob('*.partial')).read_bytes(),data[:10])
+                else:self.assertFalse(list(dl.out.glob('*.partial')))
                 self.assertEqual(eng.acf.read_bytes(),acf)
             self.fixture(run)
 
@@ -199,7 +202,11 @@ class Resilience(unittest.TestCase):
                 journal=dl.Requests(m)
                 journal.pending[src.name]=src.stat().st_ino
                 journal.save()
-                with src.open('ab'),self.assertRaisesRegex(RuntimeError,'占用'):dl.transfer(m,needed)
+                clock=Mock()
+                clock.monotonic.side_effect=iter(range(0,100000,22))
+                with src.open('ab'),patch.object(dl,'time',clock),self.assertRaisesRegex(RuntimeError,'占用'):
+                    dl.transfer(m,needed)
+                self.assertGreaterEqual(clock.monotonic.call_count,12)
                 other=self.path/'new'
                 other.write_bytes(b'changed')
                 os.replace(other,src)

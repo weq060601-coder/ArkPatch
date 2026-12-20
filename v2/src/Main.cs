@@ -15,7 +15,7 @@ using Map=System.Collections.Generic.Dictionary<string,object>;
 using IOPath=System.IO.Path;
 using ShapePath=System.Windows.Shapes.Path;
 
-[assembly: System.Reflection.AssemblyVersion("3.0.0.7")]
+[assembly: System.Reflection.AssemblyVersion("3.0.0.8")]
 internal sealed class ArkLocal {
     static readonly string Folder=AppDomain.CurrentDomain.BaseDirectory;
     static readonly string Work=IOPath.Combine(Folder,"v2");
@@ -38,9 +38,9 @@ internal sealed class ArkLocal {
     string request, mode="", job="", phase="", approval="", cacheBuild="";
     Map record;
     readonly System.Windows.Threading.DispatcherTimer refresh=new System.Windows.Threading.DispatcherTimer{Interval=TimeSpan.FromSeconds(15)};
-    string diagnostic="ArkPatch v3.0.0-preview.7\r\nmode=initializing";
+    string diagnostic="ArkPatch v3.0.0-preview.8\r\nmode=initializing";
     static string DiagnosticText(Map v){
-        var lines=new StringBuilder("ArkPatch v3.0.0-preview.7\r\n");
+        var lines=new StringBuilder("ArkPatch v3.0.0-preview.8\r\n");
         foreach(string key in new[]{"appid","mode","rollback","cacheKind","cacheCount","cacheError","steam","build","target","latest","flags","result","touched","download","downloaded","stageBytes","staged","stagingSize","stagingState","depotState","installedCount","differentCount","unknownCount","beta","branch","pathIssue","pathRole","manifestIssue","depot","failureCode","failureOffset"}){
             string value=S(v,key);
             if(Regex.IsMatch(value,@"\A[a-zA-Z0-9_-]{1,24}\z"))lines.AppendLine(key+"="+value);
@@ -69,7 +69,7 @@ internal sealed class ArkLocal {
         appId=item==null?"":(string)item.Tag;
         gameTitle=item==null?"":(string)item.DataContext;
         approval=job=mode=cacheBuild=backupPath="";record=null;
-        diagnostic="ArkPatch v3.0.0-preview.7\r\nmode=initializing";
+        diagnostic="ArkPatch v3.0.0-preview.8\r\nmode=initializing";
         Label("Sub",item==null?"STEAM   /   游戏库":gameTitle+"    ·    App ID  "+appId);
         foreach(var key in new[]{"Installed","Target","Latest","Before","After","Network","Blocks","Files","Date"})Label(key,"—");
         Label("Badge","暂无记录"); Label("Save","尚未读取此游戏的更新记录");
@@ -347,6 +347,7 @@ internal sealed class ArkLocal {
         var sizes=Child(v,"space");
         return gameTitle+"   ·   App ID "+appId+"\n版本   "+job.Replace("-","   →   ")+"\n新增 "+N(v,"created")+" 个文件，修改 "+N(v,"modified")+" 个，移除 "+N(v,"deleted")+" 个。\n新增 "+N(v,"blocks").ToString("N0")+" 个数据块。\n预计下载 "+Size(N(v,"network"))+"，磁盘写入 "+Size(N(v,"write"))+"。\n\n"+
             "预计新增空间（恢复盘另留 3 GiB，其余盘各 2 GiB）\n"+
+            (N(sizes,"steam")>0?"Steam 盘临时预留   "+Size(N(sizes,"steam"))+"\n":"")+
             "下载缓存       "+Size(N(sizes,"cache"))+"\n恢复数据      "+Size(N(sizes,"backup"))+"\n游戏增长       "+Size(N(sizes,"game"))+"\n恢复目录       "+backupPath+
             "\n\n请保存并退出所有游戏，保持 Steam 登录并暂停所选游戏更新。下载和校验完成后，补丁器会正常退出 Steam，校验写入后再启动它。"+
             "\n\n恢复材料不含完整游戏。断电或强行中止可能需要重新下载。确定开始吗？";
@@ -399,7 +400,7 @@ internal sealed class ArkLocal {
             }
         }catch(Exception ex){
             Log(ex.ToString());
-            diagnostic="ArkPatch v3.0.0-preview.7\r\nmode=error\r\n";
+            diagnostic="ArkPatch v3.0.0-preview.8\r\nmode=error\r\n";
             mode="error";rollingBack=false;Meter(false);Icon(mode);Label("Title","暂时无法确认状态");
             Label("Detail",ex.Message);Label("Note","请保留恢复材料，查看运行日志");
             ActionButton("重新检查",true);
