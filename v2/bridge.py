@@ -1,4 +1,4 @@
-"""Desktop front end contract. All commands except 'apply', 'repair' and 'continue'
+"""Desktop front end contract. All commands except 'apply', 'repair', 'continue' and 'rollback'
 are read-only for Steam. One process owns the lock through final verification."""
 from pathlib import Path
 from datetime import datetime
@@ -12,6 +12,7 @@ from steam_blocks import proc,main as fetch,transfer
 from verify_build import verify,statinfo,VerificationError
 from apply_start import start
 import repair
+import same_build
 from events import emit,progress,Paused,checkpoint
 from version_index import versions, CacheError, sources
 
@@ -29,13 +30,26 @@ def raw_status():
     latest='';error='';kind='unknown';count=0
     try:
         kind,paths=sources();count=len(paths)
-        latest=versions()[0]
+        latest,public=versions()
     except CacheError as e:error=e.code
     except OSError:error='busy'
     except (ValueError,KeyError,IndexError,struct.error):error='invalid'
     branch=cfg.branch_state(text)
-    return dict(appid=cfg.APP_ID,cacheKind=kind,cacheCount=count,cacheError=error,branch=branch,beta=branch in ('custom','invalid'),build=installed,target=target,latest=latest,flags=int(get('StateFlags')),result=get('UpdateResult'),
-                stageBytes=int(get('BytesToStage')),download=int(get('BytesToDownload')),touched=bool(int(get('BytesStaged')) or int(get('BytesDownloaded'))))
+    staged=int(get('BytesStaged'))
+    downloaded=int(get('BytesDownloaded'))
+    r=dict(appid=cfg.APP_ID,cacheKind=kind,cacheCount=count,cacheError=error,branch=branch,beta=branch in ('custom','invalid'),build=installed,target=target,latest=latest,flags=int(get('StateFlags')),result=get('UpdateResult'),
+           stageBytes=int(get('BytesToStage')),download=int(get('BytesToDownload')),stagingSize=int(get('StagingSize')),
+           downloaded=downloaded,staged=staged,touched=bool(staged or downloaded))
+    if installed==target==latest and not r['beta'] and not idle(r):
+        r.update(same_build.inspect_queue(text,public,cfg.acf.parent/'downloading'/cfg.APP_ID))
+    return r
+
+def idle(r):
+    # Completed byte counters sometimes remain populated in an idle record.
+    return (r['flags']==4 and r['result']=='0' and not r.get('stagingSize')
+            and r.get('download',0)==r.get('downloaded',0)
+            and r.get('stageBytes',0)==r.get('staged',0))
+
 def valid_complete(v,expected):
     done=v/'write'/'complete.json'
     if not done.is_file():return None
@@ -45,7 +59,12 @@ def valid_complete(v,expected):
     index=state(v/'index.json',{})
     check(len(index['files'])==len(m['files']) and all(row['name'] in m['files'] for row in index['files']),'文件数量不符')
     return index,m
+def pending_rollback():
+    undo=cfg.vault/'undo'
+    return (undo/'transaction.json').exists() and not (undo/'complete.json').exists()
+
 def latest_report():
+    if (cfg.vault/'undo'/'transaction.json').exists():return None
     if cfg.settings.exists() and (cfg.vault/'write'/'complete.json').is_file():
         return cfg.vault,cfg.index_hash,cfg.workspace/'amounts.json'
     return None
@@ -74,15 +93,18 @@ def classify(r,armed=False,mid=False,failure=None):
     if armed and mid:return 'resume','上次写入尚未完成','请保持 Steam 和游戏关闭，继续完成已校验的任务。'
     if r.get('branch')=='invalid':return 'branch','无法确认 Steam 分支','安装记录不完整，请等 Steam 同步后重新检查。'
     if r.get('beta'):return 'branch','检测到非公开分支','请在 Steam 游戏属性中将测试版参与设为「无」，同步后重新检查。'
+    same=r.get('build') not in (None,'0') and r.get('target')==r['build']
     if r['flags'] & 2 and r['touched']:
+        if same:return same_build.describe(r)
         return 'waiting','Steam 已开始处理更新','已有下载或暂存数据，请在 Steam 中继续，勿同时写入。'
     if not r['latest']:
         issue=r.get('cacheError') or 'absent'
         title={'missing':'缺少 Steam 版本缓存','absent':'等待游戏公开版信息','format':'无法识别 Steam 缓存',
                'busy':'暂时无法读取版本缓存','invalid':'版本缓存校验失败'}[issue]
         return 'unknown',title,str(CacheError(issue))
-    if r['flags']==4 and r['target'] in ('0',r['build']) and r['result']=='0':
-        if r['latest']==r['build']:return 'current','已是最新版本','已与 Steam 本地版本记录核对，可以启动游戏。'
+    if r['target'] in ('0',r['build']) and idle(r) and r['latest']==r['build']:
+        return 'current','已是最新版本','已与 Steam 本地版本记录核对，可以启动游戏。'
+    if same:return same_build.describe(r)
     if r['flags'] & 2 and r['target'] not in ('0',r['build']):
         if r['latest']!=r['target']:
             return 'mismatch','Steam 目标与公开版不同','请核对下方版本号。保持更新暂停，等待 Steam 同步，必要时重启客户端。'
@@ -93,17 +115,21 @@ def classify(r,armed=False,mid=False,failure=None):
             return 'repair','旧版校验未通过',name+'  ·  请先核对原文件，再单独复查。'
         if armed:return 'continue','上次任务可以继续','将重新核对已缓存的数据块，保留校验通过的内容。'
         return 'available','发现可用更新','先计算缺少的数据块和各盘空间，确认后才开始下载。'
-    if r['target'] in ('0',r['build']):
+    if r['target']=='0':
         return 'pending','Steam 尚未指定更新目标','请在 Steam 下载页检查游戏更新，获取清单后保持暂停。'
     return 'pending','等待 Steam 更新状态','请检查 Steam 下载队列，待状态同步后再试。'
 
-def manifest_status(r,mode,title,detail):
+def manifest_status(r,mode,title,detail,*,planned=None):
     # Read only metadata. The full planner will still recheck every manifest.
     try:
         meta=parts()
         if (meta['build'],meta['target'])!=(r['build'],r['target']):
             r['manifestIssue']='changed'
             return 'pending','Steam 版本刚刚发生变化','正在等待 Steam 同步，请保持更新暂停。'
+        if planned is not None and content_ids(planned)!=content_ids(meta):
+            r['manifestIssue']='superseded'
+            mode,title,detail='available','Steam 内容清单已更换','尚未写入游戏。保留原任务，请重新计算空间并确认新方案。'
+        if mode=='repair':return mode,title,detail
         for d in meta['depots']:
             for field in ('oldId','newId'):
                 name=str(d['depot'])+'_'+d[field]+'.manifest'
@@ -113,9 +139,11 @@ def manifest_status(r,mode,title,detail):
                     r['depot']=d['depot']
                     return 'manifest','缺少'+which+'内容清单',f"内容包 {d['depot']} 缺少{which}清单。请让 Steam 同步，保留下载缓存。"
     except CacheError as e:
+        if mode=='repair':return mode,title,detail
         r['manifestIssue']='cache_'+e.code
         return 'manifest','内容包版本信息不可用',str(e)
     except (RuntimeError,OSError,ValueError,TypeError,IndexError,KeyError,struct.error) as e:
+        if mode=='repair':return mode,title,detail
         r['manifestIssue']='metadata'
         if str(e).startswith(('Data in Steam','Steam has staged')):
             r['manifestIssue']='staged'
@@ -160,15 +188,27 @@ def status():
     r=raw_status()
     r['pathIssue']='ok'
     m=None;mid=False
-    if cfg.settings.exists() and not (cfg.vault/'write'/'complete.json').exists():
+    rollback=pending_rollback()
+    if rollback:
+        m=audit()
+        check((cfg.vault/'write'/'complete.json').is_file(),'回滚记录异常，请保持 Steam 关闭并保留恢复目录。')
+        mid=True
+    elif cfg.settings.exists() and not (cfg.vault/'write'/'complete.json').exists():
         if not (cfg.vault/'index.json').is_file():raise RuntimeError('恢复目录不可用，请检查备份盘。')
         m=audit()
         mid=(cfg.vault/'write'/'transaction.json').exists()
         if not mid and (r['target'],r['build'])!=(m['target'],m['build']):m=None
     failure=verification_failure(m) if m and not mid else None
     mode,title,detail=classify(r,bool(m),mid,failure)
-    if mode in ('available','continue'):
-        mode,title,detail=manifest_status(r,mode,title,detail)
+    if rollback:
+        mode,title,detail='resume','上次回滚尚未完成','请保持 Steam 和游戏关闭，继续恢复到版本 '+m['build']+'。'
+        r['rollback']=True
+    if mode in ('available','continue','repair'):
+        # Only an unstarted task may be superseded. Never reinterpret an
+        # in-flight transaction using a fresh public depot manifest.
+        options={'planned':m} if m else {}
+        mode,title,detail=manifest_status(r,mode,title,detail,**options)
+        if mode=='available':failure=None
     disks={}
     for k,folder in [('game',cfg.root),('cache',cfg.home),('backup',cfg.backups)]:
         try:
@@ -233,7 +273,7 @@ def launch_worker(key):
     child=subprocess.run([sys.executable,'-E','-s','-B','-X','utf8','-u',str(HERE/'bridge.py'),'worker',key])
     if child.returncode:raise SystemExit(child.returncode)
 def content_ids(meta):
-    return [(d['depot'],d['oldId'],d['newId'],d['oldSize']) for d in meta['depots']]
+    return sorted((d['depot'],d['oldId'],d['newId'],d['oldSize']) for d in meta['depots'])
 def offline_cache(m):
     quiet()
     check(check_cache(m['files'],probe=True),'补丁缓存不全。请登录 Steam 并暂停游戏更新，再继续下载。')
@@ -263,7 +303,8 @@ def worker(key,approved=''):
     repair_id=None
     m=audit()
     check(jobid(m)==key and cfg.workspace==open_project(m)[0],'任务版本已改变')
-    check(not (cfg.vault/'write'/'complete.json').exists(),'此版本已经完成')
+    check(not (cfg.vault/'write'/'complete.json').exists() and not (cfg.vault/'undo'/'transaction.json').exists(),
+          '此任务已经完成或已进入回滚。')
     if (cfg.vault/'write'/'transaction.json').exists():
         check(not approved,'写入已开始，请保持 Steam 关闭并恢复写入。')
         quiet()
@@ -294,7 +335,7 @@ def require_safe():
         check(int(winreg.QueryValueEx(key,'RunningAppID')[0])==0,'检测到正在运行的游戏，请先保存并退出游戏。')
 def plan_id(meta,result):
     # A confirmation applies only to the exact versions, depots and storage quote shown.
-    data=[cfg.APP_ID,jobid(meta),content_ids(meta),result,*map(str,(cfg.steam,cfg.acf,cfg.root,cfg.home,cfg.backups))]
+    data=[cfg.APP_ID,jobid(meta),meta.get('cycle',0),content_ids(meta),result,*map(str,(cfg.steam,cfg.acf,cfg.root,cfg.home,cfg.backups))]
     return hashlib.sha256(json.dumps(data,sort_keys=True,separators=(',',':')).encode()).hexdigest()
 def execute(action,key='',approved=''):
     if action=='status':
@@ -311,6 +352,18 @@ def execute(action,key='',approved=''):
             clean(action=='clean');return
         now=status()
         check(now['job']==key,'版本已变化，请重新检查。')
+        if action=='rollback':
+            # This command resumes an existing rollback only. It cannot start one.
+            from offline_engine import run
+            with locked('writer.lock'):
+                m=audit()
+                check(now.get('rollback') and pending_rollback() and jobid(m)==key,'没有可继续的回滚。')
+                cfg.validate_paths()
+                quiet()
+                run(True)
+                emit('rolledBack',build=m['build'],count=len(m['files']))
+            return
+        check(not now.get('rollback'),'请先完成回滚。')
         if action in ('scan','repair'):
             check(now['mode']=='repair' and now.get('failureCode') in ('hash','chunk'),
                   '当前没有可按块修复的旧文件。')
@@ -348,7 +401,6 @@ def execute(action,key='',approved=''):
         require_safe()
         current=parts()
         check(jobid(current)==key and content_ids(meta)==content_ids(current),'版本或内容包已变化，请重新检查。')
-        check(not (open_project(meta)[1]/'write'/'complete.json').exists(),'该版本已有完成记录，请检查 Steam 安装状态。')
         cfg.validate_paths()
         prepare(meta)
         work,_=open_project(meta)
@@ -363,7 +415,7 @@ def locked(name):
         except OSError:raise RuntimeError('补丁器已有任务在运行，请不要重复启动。')
         yield
 def friendly(msg):
-    pairs={'Steam has exited':'Steam 已退出，请重新登录客户端后继续。','low cache space':'缓存盘可用空间不足，已保留已下载的内容。','low space':'磁盘空间不足，已停止写入。','invalid block':'补丁块或恢复块校验失败，请保留恢复目录。','bad protection':'重叠区备份校验失败，请保留恢复目录。','file changed':'文件与上次校验时不一致，请保留恢复目录。','Steam has staged':'Steam 已暂存数据或安装记录发生改变。','unsupported Steam manifest':'不支持当前清单格式。','File missing':'旧版文件缺失或有链接，已停止。','Local size':'游戏文件长度与旧版不符，已停止。','Data in Steam':'检测到 Steam 正在暂存更新，请不要同时操作。','Steam state changed':'Steam 的更新状态已变化，已暂停。','Exit Steam':'请先退出 Steam 和游戏，保留恢复目录后再继续。','A Steam game':'请先保存并退出正在运行的游戏。','Steam did not exit':'Steam 未能正常退出，未强制结束。','hash mismatch':'旧版文件与清单不符，未开始写入。','missing content':'缓存不完整，已停止写入。','readback ':'新版文件校验失败，请保留恢复目录。','bad source':'来源数据校验失败，请暂时不要启动游戏。','No pending':'没有待处理更新。'}
+    pairs={'Steam depot set changed':'Steam 安装的内容包已变化，已停止。','Steam installed size changed':'Steam 安装大小已变化，已停止。','Steam has exited':'Steam 已退出，请重新登录客户端后继续。','low cache space':'缓存盘可用空间不足，已保留已下载的内容。','low space':'磁盘空间不足，已停止写入。','invalid block':'补丁块或恢复块校验失败，请保留恢复目录。','bad protection':'重叠区备份校验失败，请保留恢复目录。','file changed':'文件与上次校验时不一致，请保留恢复目录。','Steam has staged':'Steam 已暂存数据或安装记录发生改变。','unsupported Steam manifest':'不支持当前清单格式。','File missing':'旧版文件缺失或有链接，已停止。','Local size':'游戏文件长度与旧版不符，已停止。','Data in Steam':'检测到 Steam 正在暂存更新，请不要同时操作。','Steam state changed':'Steam 的更新状态已变化，已暂停。','Exit Steam':'请先退出 Steam 和游戏，保留恢复目录后再继续。','A Steam game':'请先保存并退出正在运行的游戏。','Steam did not exit':'Steam 未能正常退出，未强制结束。','hash mismatch':'旧版文件与清单不符，未开始写入。','missing content':'缓存不完整，已停止写入。','readback ':'新版文件校验失败，请保留恢复目录。','bad source':'来源数据校验失败，请暂时不要启动游戏。','No pending':'没有待处理更新。'}
     return next((w for prefix,w in pairs.items() if msg.startswith(prefix)),msg)
 if __name__=='__main__':
     lock=ctypes.windll.kernel32.SetThreadExecutionState

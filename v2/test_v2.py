@@ -49,7 +49,10 @@ class Tests(unittest.TestCase):
             prev={old:create(before),zero:create([])};nxt={new:create(after),empty:create([])}
             d=meta['depots'][0];d['oldSize']=8;d['newSize']=9
             meta['depots']=[d];meta['files']=[]
-            original=original.replace(('"size" "'+str(sum(map(len,next(iter(arr.values()))[0])))+'"').encode(),b'"size" "8"',1)
+            # The fixture now has just one installed depot, totalling eight bytes.
+            import re
+            original=re.sub(rb'"SizeOnDisk"\s+"\d+"',b'"SizeOnDisk" "8"',original.split(b'"InstalledDepots"')[0])
+            original+=b'"InstalledDepots" { "2399831" { "manifest" "101" "size" "8" } }\n}\n'
             eng.acf.write_bytes(original)
             base=self.path/'sample';store=base/'recovery';work=base/'work';work.mkdir(parents=True)
             depot=base/'depotcache';depot.mkdir()

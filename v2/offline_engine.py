@@ -10,6 +10,7 @@ from preflight import audit,load,check,cache,root,acf,vault,workspace,index_hash
 from layout import layout
 from verify_build import statinfo
 import events
+from steam_manifest import acf_fields,same_commit
 from settings import APP_ID
 from functools import lru_cache
 
@@ -85,7 +86,7 @@ def protect(f,blocks,byindex,save,directory,replay):
             durable(q,buf)
         check(digest(q.read_bytes())==h,'bad protection data '+h)
 
-def patch_one(path,p,back,progress,spare,fetch,guard=quiet,hook=None):
+def patch_one(path,p,back,progress,spare,fetch,guard=quiet,hook=None,prior=None):
     target=p['old' if back else 'target']
     blocks,byindex,order,save=layout(p,back)
     protectset=set(save)
@@ -93,20 +94,23 @@ def patch_one(path,p,back,progress,spare,fetch,guard=quiet,hook=None):
     log=state(progress,{})
     if log:
         check(log['id']==fingerprint and log['to']==target['sha'] and log['back']==back,'wrong progress file')
+    replay=bool(log)
     start=log.get('cursor',0)
+    next_sync=start+2048
     check(0<=start<=len(order),'写入进度无效')
     def note(i):
         statefile(progress,{'id':fingerprint,'to':target['sha'],'back':back,'cursor':i})
     guard()
     with ordered_handle(path) as file:
+        if prior is not None:check_active(path,p,prior,progress,back)
         protect(file,blocks,byindex,save,spare,bool(log))
         if not log:note(0)
         last=started=sync=time.monotonic();written=0
         for cursor in range(start,len(order)):
             i=order[cursor];off,n,h=blocks[i];src=byindex[i]
-            # Until the first new checkpoint even a partially written group
-            # may contain good target chunks. Never overwrite those twice.
-            if log and digest(get_at(file,off,n))==h:
+            # A previous attempt may have written beyond its last checkpoint.
+            # Even after a new checkpoint, its source may already be gone.
+            if replay and digest(get_at(file,off,n))==h:
                 if time.monotonic()-sync>=6:
                     os.fsync(file.fileno());note(cursor+1);guard();sync=time.monotonic()
                 continue
@@ -119,9 +123,9 @@ def patch_one(path,p,back,progress,spare,fetch,guard=quiet,hook=None):
             written+=n
             if hook:hook(cursor)
             now=time.monotonic()
-            if now-sync>=6 or (log and cursor>=start+2047):
+            if now-sync>=6 or (replay and cursor+1>=next_sync):
                 os.fsync(file.fileno());note(cursor+1)
-                guard();sync=time.monotonic();log=None
+                guard();sync=time.monotonic();next_sync=cursor+2049
             if cursor%16==0:
                 events.progress('原地写入',path.name,cursor+1,len(order),written/max(.1,now-started),can_pause=False)
             if now-last>=25:
@@ -188,12 +192,19 @@ def inspect_old(meta,raw):
     from steam_manifest import require_public
     text=raw.decode('utf-8-sig')
     require_public(text)
-    for k,v in [('appid',APP_ID),('buildid',meta['build']),('TargetBuildID',meta['target']),('BytesDownloaded',0),('BytesStaged',0)]:
-        check(re.search(r'"'+k+r'"\s+"'+str(v)+r'"',text),'Steam state changed: '+k)
-    flags=re.search(r'"StateFlags"\s+"(\d+)"',text)
-    check(flags and int(flags[1])&514==514,'Steam state changed: pause or branch')
+    fields=acf_fields(raw)['appstate']
+    for k,v in [('appid',APP_ID),('buildid',meta['build']),('targetbuildid',meta['target']),('bytesdownloaded',0),('bytesstaged',0)]:
+        check(fields.get(k)==str(v),'Steam state changed: '+k)
+    check(not fields.get('stageddepots'),'Steam has staged data')
+    check(int(fields.get('stateflags','0')) & 514 == 514,'Steam state changed: pause or branch')
+    rows=fields.get('installeddepots')
+    check(isinstance(rows,dict) and len(rows)==len(meta['depots']),'Steam depot set changed')
     for d in meta['depots']:
-        check(re.search(r'"'+str(d['depot'])+r'"\s*\{\s*"manifest"\s+"'+d['oldId']+r'"',text),'old manifest change')
+        row=rows.get(str(d['depot']))
+        check(isinstance(row,dict) and row.get('manifest')==d['oldId'] and row.get('size')==str(d['oldSize']),
+              'Steam depot set changed')
+    check(fields.get('sizeondisk')==str(sum(d['oldSize'] for d in meta['depots'])),'Steam installed size changed')
+
 def newacf(meta,raw):
     inspect_old(meta,raw)
     text=raw.decode('utf-8')
@@ -227,24 +238,56 @@ def park(meta,back):
         check(not list(sub.iterdir()),'Steam has staged other data')
         if not (store/APP_ID).exists():sub.rename(store/APP_ID)
     if back and not sub.exists() and (store/APP_ID).exists():(store/APP_ID).rename(sub)
-def finish_interrupted_commit(meta):
-    # A crash after atomically saving the ACF but before recording completion.
-    directory=vault/'write'
-    ready=state(directory/'transaction.json',{})
-    final=manifest(meta,'patched')
-    if not final.exists() or not acf.exists() or acf.read_bytes()!=final.read_bytes():return False
-    check(ready.get('index')==index_hash and not ready.get('active') and len(ready.get('files',{}))==len(meta['files']),'Incomplete commit')
+def finish_interrupted_commit(meta,back=False):
+    # Both directions have a gap between replacing the ACF and saving completion.
+    # Only attest an already committed result. Never rewrite Steam's live metadata.
+    directory=vault/('undo' if back else 'write')
+    marker=directory/'transaction.json'
+    final=manifest(meta,'original' if back else 'patched')
+    if not marker.is_file() or not final.is_file() or not acf.is_file():return False
+    raw=acf.read_bytes()
+    if not same_commit(raw,final.read_bytes()):return False
+    initial=manifest(meta,'original').read_bytes()
+    inspect_old(meta,initial)
+    check(same_commit(manifest(meta,'patched').read_bytes(),newacf(meta,initial)),'Steam state changed: committed manifest')
+    ready=state(marker,{})
+    check(ready.get('index')==index_hash and ready.get('active') is None and not ready.get('repairing')
+          and set(ready.get('files',{}))=={row['name'] for row in meta['files']},'Incomplete commit')
     for row in meta['files']:
-        p=load(row)
-        check(statinfo(root/row['name'])==ready['files'][row['name']],'File changed after verification')
+        target=load(row)['old' if back else 'target']
+        actual=statinfo(root/row['name'])
+        check(actual==ready['files'][row['name']] and (actual is None)==bool(target.get('absent'))
+              and (not actual or actual[0]==target['size']),'File changed after verification')
+    quiet()
+    check(acf.read_bytes()==raw,'Steam state changed')
     statefile(directory/'complete.json',ready)
     return True
+
+
+def check_active(path,p,previous,log,back):
+    # Before the per-file log exists, no bytes may have changed. Once it
+    # exists we can have a partially extended file or a completed truncation.
+    current=statinfo(path)
+    if not log.exists():
+        check(current==previous,'file changed: '+p['name'])
+    elif not (p['old'].get('absent') or p['target'].get('absent')):
+        size=p['old' if back else 'target']['size']
+        check(previous and current and current[2]==previous[2] and
+              (current[0]==size or previous[0]<=current[0]<=max(previous[0],size)),
+              'file changed: '+p['name'])
+    # change_presence validates its own operation, staging ID and rename result.
+
 def run(back=False,*,repair_id=None):
     meta=audit();quiet()
-    if not back and finish_interrupted_commit(meta):return
+    if back:
+        check((vault/'write'/'complete.json').is_file(),'Resume interrupted forward patch before rolling back')
+    else:
+        check(not (vault/'undo'/'transaction.json').exists(),'任务已经进入回滚。')
+    if finish_interrupted_commit(meta,back):return
     directory=vault/('undo' if back else 'write')
     directory.mkdir(exist_ok=True)
     marker=directory/'transaction.json'
+    check(not (directory/'complete.json').exists(),'该任务已完成，安装记录发生变化，请重新检查。')
     raw=acf.read_bytes()
     initial=manifest(meta,'original')
     if not back:
@@ -253,11 +296,12 @@ def run(back=False,*,repair_id=None):
         validated=state(workspace/'old-verified.json',{})
         check(validated.get('index')==index_hash,'verify current build first')
     else:
-        check((vault/'write'/'complete.json').exists(),'Resume interrupted forward patch before rolling back')
-        check(raw==manifest(meta,'patched').read_bytes(),'Steam manifest changed since patch')
+        check(same_commit(raw,manifest(meta,'patched').read_bytes()),'Steam state changed since patch')
         validated=state(vault/'write'/'complete.json',{})
+        check(validated.get('index')==index_hash and not validated.get('active'),'wrong job')
         nextacf=initial.read_bytes()
         inspect_old(meta,nextacf)
+        check(same_commit(raw,newacf(meta,nextacf)),'Steam state changed since patch')
     order=sorted(meta['files'],key=lambda f:0 if f['name'].endswith('.ucas') else 2 if f['name'].endswith('.exe') else 1)
     ready=state(marker,{'index':index_hash,'files':{},'active':None})
     check(ready['index']==index_hash,'wrong job')
@@ -269,9 +313,11 @@ def run(back=False,*,repair_id=None):
     for row in order:
         name=row['name']
         p=load(row)
-        if ready['active']==name:continue
-        if not back and ready.get('repairing') and ready['repairing'][0]==name:continue
         previous=ready.get('repaired',{}).get(name,validated['files'][name])
+        if ready['active']==name:
+            check_active(root/name,p,previous,directory/row['filename'],back)
+            continue
+        if not back and ready.get('repairing') and ready['repairing'][0]==name:continue
         check(statinfo(root/name)==ready['files'].get(name,previous),'file changed: '+name)
     # Recompute free space just before writing, also after a long pause.
     growth=protection=0
@@ -301,7 +347,7 @@ def run(back=False,*,repair_id=None):
         import repair
         repair.protect_transaction(meta,validated,ready,marker.exists(),repair_id)
         precheck()
-        if marker.exists():saved(initial,raw)
+        if marker.exists():check(same_commit(raw,initial.read_bytes()),'Steam state changed since pause')
         else:
             # A retry before the first mutation may have a refreshed ACF.
             durable(initial,raw)
@@ -317,6 +363,7 @@ def run(back=False,*,repair_id=None):
         precheck()
         events.progress('准备写入',f"第 {len(ready['files'])+1} / {len(order)} 个文件   ·   {file.name}",len(ready['files']),len(order),force=True)
         print('start',len(ready['files'])+1,'/',len(order),name,flush=True)
+        check_active(file,p,validated['files'][name],directory/row['filename'],back)
         ready['active']=name;statefile(marker,ready)
         depot=p['depot']
         def fetch(h):
@@ -324,7 +371,7 @@ def run(back=False,*,repair_id=None):
         if p['old'].get('absent') or p['target'].get('absent'):
             change_presence(file,p,back,directory/row['filename'],fetch,precheck,validated['files'][name])
         else:
-            patch_one(file,p,back,directory/row['filename'],directory/'overlap',fetch,guard=precheck)
+            patch_one(file,p,back,directory/row['filename'],directory/'overlap',fetch,guard=precheck,prior=validated['files'][name])
         actual=statinfo(file)
         check((actual is None)==bool(p['old' if back else 'target'].get('absent')),'file changed '+name)
         print('readback OK',name,flush=True)

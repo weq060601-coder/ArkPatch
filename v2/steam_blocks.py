@@ -36,6 +36,63 @@ def main():
     for row in meta['files']:needed.update(unique(load(row)))
     transfer(meta,needed)
 
+def output_id(src):
+    if not os.path.lexists(src):return None
+    check(src.resolve()==src and not src.is_symlink() and src.is_file() and src.stat().st_nlink==1,
+          'Steam 数据块路径异常')
+    return src.stat().st_ino
+
+
+class Requests:
+    """A request only claims an absent output. Persist intent before dispatch.
+    Steam may finish after the worker exits, so never delete a partial result.
+    """
+    def __init__(self,meta):
+        from offline_engine import state
+        self.path=cache/'steam-requests.json'
+        output_id(self.path)
+        self.job=[meta['build'],meta['target'],str(out)]
+        old=state(self.path,{})
+        self.pending=old['pending'] if old.get('job')==self.job else {}
+
+    def save(self):
+        from offline_engine import statefile
+        output_id(self.path)
+        statefile(self.path,dict(job=self.job,pending=self.pending))
+
+    def observe(self,src):
+        if src.name in self.pending and self.pending[src.name] is None:
+            inode=output_id(src)
+            if inode is not None:
+                self.pending[src.name]=inode
+                return True
+        return False
+
+    def reserve(self,src,n,h):
+        from offline_engine import ordered_handle
+        inode=output_id(src)
+        if inode is not None:
+            check(src.name in self.pending and self.pending[src.name] in (None,inode),
+                  'Steam 的原有同名数据块校验失败，请先核对 '+src.name)
+            # Windows denies this handle while another process is writing.
+            # If the first worker died before observing an ID, retain the
+            # bytes under a unique name too. Never replace an existing file.
+            try:
+                with ordered_handle(src):
+                    check(output_id(src)==inode,'Steam 数据块已更换，请重新检查。')
+                    if valid(src,n,h):return False
+                    before=src.stat()
+                after=src.stat()
+                check(output_id(src)==inode and (before.st_size,before.st_mtime_ns)==(after.st_size,after.st_mtime_ns),
+                      'Steam 正在写入数据块，请稍后继续。')
+                src.rename(src.with_name('.arkpatch-'+os.urandom(16).hex()+'.partial'))
+            except PermissionError as exc:
+                raise RuntimeError('Steam 数据块仍被占用，请稍后继续。') from exc
+        check(not os.path.lexists(src),'Steam 正在写入数据块，请稍后继续。')
+        self.pending[src.name]=None
+        return True
+
+
 def transfer(meta,needed,*,repair=False):
     stage='下载旧版修复块' if repair else '下载补丁'
     cache.mkdir(exist_ok=True)
@@ -59,19 +116,24 @@ def transfer(meta,needed,*,repair=False):
     started=last=time.monotonic()
     finished=0
     progress(stage,f'已缓存 {total-len(todo)} / {total} 块',0,amount,force=True)
+    requests=Requests(meta)
     previously={p for p in todo if p.exists()}
     for attempt in range(4):
         pending=list(todo);active={}
         while pending or active:
+            changed=False
+            for src in active:changed=requests.observe(src) or changed
+            if changed:requests.save()
             checkpoint()
             now=time.monotonic()
             progress(stage,f'已校验 {total-len(todo):,} / {total:,} 块   ·   第 {attempt+1} 轮',finished,amount,finished/max(.1,now-started))
             for src in list(active):
                 f,depot,h,n=todo[src]
                 if valid(src,n,h):
-                    check(src.resolve()==src and src.stat().st_nlink==1,'Steam 数据块路径异常')
+                    inode=output_id(src)
+                    owned=inode is not None and requests.pending.get(src.name)==inode and src not in previously
                     try:
-                        if src in previously or src.drive.lower()!=f.drive.lower():
+                        if not owned or src.drive.lower()!=f.drive.lower():
                             from offline_engine import durable
                             durable(f,src.read_bytes())
                         else:os.replace(src,f)
@@ -79,6 +141,7 @@ def transfer(meta,needed,*,repair=False):
                         if now-active[src]>42:del active[src]
                         continue
                     check(valid(f,n,h),'缓存文件核对失败')
+                    requests.pending.pop(src.name,None)
                     finished+=n
                     del active[src];del todo[src]
                 elif now-active[src]>42:del active[src]
@@ -91,16 +154,19 @@ def transfer(meta,needed,*,repair=False):
                 for src in pending[:9]:
                     f,depot,h,n=todo[src]
                     active[src]=now
-                    if not valid(src,n,h):
-                        check(src not in previously,'Steam 的原有同名数据块校验失败，请先核对 '+src.name)
+                    if not valid(src,n,h) and requests.reserve(src,n,h):
+                        previously.discard(src)
                         batch.append((depot,h))
                 del pending[:9]
-                dispatch(batch)
+                if batch:
+                    requests.save()
+                    dispatch(batch)
             if now-last>12:
                 print('verified',total-len(todo),'/',total,'elapsed',int(now-started),'s',flush=True);last=now
             time.sleep(.2)
         if not todo:break
         print('retry',len(todo),'missing blocks',flush=True)
+    if previously or amount:requests.save()
     print('verified',total-len(todo),'/',total,'elapsed',int(time.monotonic()-started),'s',flush=True)
     if todo and repair:
         raise RuntimeError(f'Steam 未能提供 {len(todo)} 个旧版数据块。旧块可能已下架，或客户端暂时无法下载。尚未写入游戏，已保留通过校验的块。请检查网络和登录状态，再点「扫描修复」。')

@@ -1,6 +1,6 @@
 # ArkPatch · Steam 通用原地更新器
 
-**独立测试分支 test/universal-updater · v3.0.0-preview.5**
+**独立测试分支 test/universal-updater · v3.0.0-preview.7**
 
 从 Steam 游戏库选择已安装游戏，计算差量，复用现有文件内的旧数据块，通过本机 Steam 下载缺少的块。确认后执行原地更新，回读校验完成后才提交该游戏的安装记录。
 
@@ -9,6 +9,24 @@
 ![通用更新器界面，红色沙漠示例使用合成数据](v2/src/preview.png)
 
 [下载通用版 Windows x64 便携包](https://github.com/weq060601-coder/ArkPatch/releases/download/v3.0.0-preview.5/ArkPatch-v3.0.0-preview.5-win-x64.zip) · [预发布说明及校验文件](https://github.com/weq060601-coder/ArkPatch/releases/tag/v3.0.0-preview.5)
+
+## v3.0.0-preview.7 中断恢复与按块重试
+
+- 回滚中断时显示「继续回滚」，禁止清理缓存或开始其他更新。回滚结束后再次更新同一版本，会使用独立目录并保留原有备份。
+- 文件写完、安装记录已提交但尚未保存完成标记时，重新核对任务、文件和 Steam 安装记录。允许 Steam 刷新最后游玩、最后更新和计划自动更新的时间。版本、分支、内容包或下载状态变化仍会拦截。
+- Steam 退出后再次核对目标清单，版本号不变但清单号变化时，未写入的任务会要求重新计算方案，保留旧目录。中断后若同名文件被替换，停止写入。
+- 记录本次下载请求。中断留下的坏块在确认未被占用后会另存为 .partial 文件，再重新请求。保留原有同名文件。旧版本没有记录的请求无法自动认领。
+- 开始写入前核对恢复块。发现损坏时，先校验旧文件中的数据或已下载的修复块，再原子替换并回读验证。
+
+通用版在回滚完成前还会锁定当前游戏。
+
+## v3.0.0-preview.6 同版本任务诊断
+
+Steam 报空间不足，但 ArkPatch 显示同版本任务时，先保持游戏下载暂停。已安装、Steam 目标、公开版三者相同时，程序只核对已安装内容包的清单号和下载、暂存状态。清单号一致不能证明文件完整，也不能说明 Steam 的任务可以直接清除。
+
+- 如果内容包清单号不同，请核对最近是否变更 DLC、语言或分支设置。
+- 如果已有下载或暂存数据，请保留文件。请勿手改版本号、删除暂存目录或强制启动原地更新。
+- 若已装清单号一致且没有未完成写入，可正常重启 Steam 后重新检查。仍未恢复时可导出诊断，报告附带预计和实际下载、暂存字节数及清单比对统计，不含账户或个人路径。
 
 ## 预览 5 旧版按块修复和 Steam 退出
 
@@ -45,6 +63,9 @@ python -B -X utf8 v2/test_v2.py
 python -B -X utf8 v2/test_version_index.py
 python -B -X utf8 v2/test_compatibility.py
 python -B -X utf8 v2/test_incidents.py
+python -B -X utf8 v2/test_repair.py
+python -B -X utf8 v2/test_same_build.py
+python -B -X utf8 v2/test_resilience.py
 ~~~
 
 ## 致谢与授权

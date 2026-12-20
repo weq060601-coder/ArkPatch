@@ -163,8 +163,8 @@ class RepairTests(unittest.TestCase):
             self.assertEqual(path.read_bytes(),bad)
             self.assertEqual(self.requests.count((2399831,eng.digest(a))),1)
             self.assertEqual(self.requests.count((2399831,eng.digest(b))),4)
-            # The Steam-owned invalid output must not be silently deleted.
-            for f in dl.out.glob('*.chunk'):f.unlink()
+            # Retry without manually removing a failed Steam response.
+            self.assertTrue(list(dl.out.glob('*.chunk')))
             self.payload[eng.digest(b)]=b
             approval=self.offer(retry=True)
             self.assertEqual(self.quote['missing'],1)

@@ -26,7 +26,7 @@ class IncidentTests(unittest.TestCase):
             verified.unlink()
             with (patch.object(ui,'open_project',return_value=(eng.workspace,eng.vault)),
                   patch.object(ui,'parts',return_value=meta),patch.object(ui,'require_safe'),
-                  patch.object(ui,'manifest_status',side_effect=lambda r,*s:s),
+                  patch.object(ui,'manifest_status',side_effect=lambda r,*s,**kw:s),
                   patch.object(ui,'emit') as emit,patch.object(ui,'fetch') as fetch,
                   patch.object(ui,'start') as start,patch.object(ui,'launch_worker') as launch):
                 ui.worker('111-222')

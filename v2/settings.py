@@ -136,6 +136,7 @@ def entry(file):
     if not number('StateFlags') & 2:state=''
     elif number('BytesDownloaded') or number('BytesStaged'):state='active'
     elif branch_state(text) in ('custom','invalid'):state='branch'
+    elif number('buildid') and number('TargetBuildID')==number('buildid'):state='same'
     else:state='pending'
     return app, path, title, state, stage
 
@@ -178,7 +179,7 @@ def scan(client):
     ids=Counter(row[0] for row in rows)
     resolved,shared=overlapping_roots(rows)
     ranked=[];states={};space={}
-    priority={'large':0,'pending':1,'active':2,'branch':3,'':4,'path':5}
+    priority={'large':0,'pending':1,'same':2,'active':2,'branch':3,'':4,'path':5}
     for app,path,title,state,stage in rows:
         if app=='228980' or ids[app]!=1 or resolved[path] in shared:continue
         path=resolved[path]
@@ -216,10 +217,11 @@ def interrupted():
         app=file.parent.name
         if not app.isdecimal():continue
         info=json.loads(file.read_bytes())
-        if not re.fullmatch('[0-9]+-[0-9]+',info['job']):raise RuntimeError('任务记录异常')
+        if not re.fullmatch('[0-9]+-[0-9]+(?:-r[1-9][0-9]{0,5})?',info['job']):raise RuntimeError('任务记录异常')
         folder=Path(info['backups'])/('Patch-'+info['job'])/'recovery'/'write'
         if not (folder.parent/'index.json').is_file():raise RuntimeError('请检查恢复目录，App ID '+app)
-        if (folder/'transaction.json').exists() and not (folder/'complete.json').exists():return app
+        for phase in (folder.parent/'undo',folder):
+            if (phase/'transaction.json').exists() and not (phase/'complete.json').exists():return app
     return ''
 
 
@@ -273,7 +275,7 @@ def configured():
     except (OSError, ValueError) as exc:
         raise PathIssue('cache','unavailable') from exc
     if (not isinstance(s, dict) or not isinstance(s.get('job'), str) or not isinstance(s.get('hash'), str)
-            or not re.fullmatch(r"[0-9]+-[0-9]+", s['job']) or not re.fullmatch("[0-9a-f]{64}", s['hash'])):
+            or not re.fullmatch(r"[0-9]+-[0-9]+(?:-r[1-9][0-9]{0,5})?", s['job']) or not re.fullmatch("[0-9a-f]{64}", s['hash'])):
         raise PathIssue('cache', 'unsafe')
     if s.get('appid')!=APP_ID:raise PathIssue('cache','changed')
     if not isinstance(s.get('game'), str) or Path(s['game']) != root:

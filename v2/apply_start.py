@@ -51,10 +51,11 @@ def start(*,repair_id=None):
     check(not list((acf.parent/'downloading'/APP_ID).glob('**/*')),'another download in progress')
     if not (vault/'write'/'transaction.json').exists():
         from steam_manifest import parts
-        current=parts()
         def identity(m):
-            return (m['appid'],m['game'],m['build'],m['target'],[(d['depot'],d['oldId'],d['newId'],d['oldSize']) for d in m['depots']])
-        check(identity(meta)==identity(current),'Steam 的目标版本已变化，请重新检查')
+            return (m.get('appid'),m.get('game'),m['build'],m['target'],
+                    sorted((d['depot'],d['oldId'],d['newId'],d['oldSize']) for d in m['depots']))
+        expected=identity(meta)
+        check(identity(parts())==expected,'Steam 的目标版本已变化，请重新检查')
     if (vault/'write'/'transaction.json').exists():quiet()
     else:
         events.progress('退出 Steam','不强制结束进程，请等待 Steam 退出',force=True)
@@ -62,6 +63,7 @@ def start(*,repair_id=None):
         # A long exit confirmation gives Steam time to change the record.
         inspect_old(meta,acf.read_bytes())
         check(not list((acf.parent/'downloading'/APP_ID).glob('**/*')),'another download in progress')
+        check(identity(parts())==expected,'Steam 退出期间内容清单已变化，请重新检查。')
     print('Steam closed. Checking local files and cached blocks.',flush=True)
     run(repair_id=repair_id)
     print('Starting Steam to check new build',flush=True)
