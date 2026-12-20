@@ -15,7 +15,7 @@ using Map=System.Collections.Generic.Dictionary<string,object>;
 using IOPath=System.IO.Path;
 using ShapePath=System.Windows.Shapes.Path;
 
-[assembly: System.Reflection.AssemblyVersion("2.1.7.0")]
+[assembly: System.Reflection.AssemblyVersion("2.1.8.0")]
 internal sealed class ArkLocal {
     static readonly string Folder=AppDomain.CurrentDomain.BaseDirectory;
     static readonly string Work=IOPath.Combine(Folder,"v2");
@@ -38,9 +38,9 @@ internal sealed class ArkLocal {
     string request, mode="", job="", phase="", approval="", cacheBuild="";
     Map record;
     readonly System.Windows.Threading.DispatcherTimer refresh=new System.Windows.Threading.DispatcherTimer{Interval=TimeSpan.FromSeconds(15)};
-    string diagnostic="ArkPatch v2.1.7\r\nmode=initializing";
+    string diagnostic="ArkPatch v2.1.8\r\nmode=initializing";
     static string DiagnosticText(Map v){
-        var lines=new StringBuilder("ArkPatch v2.1.7\r\n");
+        var lines=new StringBuilder("ArkPatch v2.1.8\r\n");
         foreach(string key in new[]{"mode","rollback","cacheKind","cacheCount","cacheError","steam","build","target","latest","flags","result","touched","download","downloaded","stageBytes","staged","stagingSize","stagingState","depotState","installedCount","differentCount","unknownCount","beta","branch","pathRole","pathIssue","manifestIssue","depot","failureCode","failureOffset"}){
             string value=S(v,key);
             if(Regex.IsMatch(value,@"\A[a-zA-Z0-9_-]{1,24}\z"))lines.AppendLine(key+"="+value);
@@ -288,6 +288,7 @@ internal sealed class ArkLocal {
         var sizes=Child(v,"space");
         return "版本   "+job.Replace("-","   →   ")+"\n新增 "+N(v,"created")+" 个文件，修改 "+N(v,"modified")+" 个，移除 "+N(v,"deleted")+" 个。\n新增 "+N(v,"blocks").ToString("N0")+" 个数据块。\n预计下载 "+Size(N(v,"network"))+"，磁盘写入 "+Size(N(v,"write"))+"。\n\n"+
             "预计新增空间（备份盘另留 3 GiB，其余盘各 2 GiB）\n"+
+            (N(sizes,"steam")>0?"Steam 盘临时预留   "+Size(N(sizes,"steam"))+"\n":"")+
             "下载缓存       "+Size(N(sizes,"cache"))+"\n存档与恢复   "+Size(N(sizes,"backup"))+"\n游戏增长       "+Size(N(sizes,"game"))+"\n备份目录       "+backupPath+
             "\n\n请保存并退出所有游戏，保持 Steam 登录并暂停方舟更新。备份和下载完成后，补丁器会正常退出 Steam，校验写入后再启动它。"+
             "\n\n恢复材料不含完整游戏。断电或强行中止可能需要重新下载。确定开始吗？";
@@ -338,7 +339,7 @@ internal sealed class ArkLocal {
             }
         }catch(Exception ex){
             Log(ex.ToString());
-            diagnostic="ArkPatch v2.1.7\r\nmode=error\r\n";
+            diagnostic="ArkPatch v2.1.8\r\nmode=error\r\n";
             mode="error";rollingBack=false;Meter(false);Icon(mode);Label("Title","暂时无法确认状态");
             Label("Detail",ex.Message);Label("Note","请保留恢复材料，查看运行日志");
             ActionButton("重新检查",true);

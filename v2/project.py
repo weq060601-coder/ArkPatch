@@ -3,7 +3,7 @@ import os,sys,time,json,re,hashlib,shutil
 from pathlib import Path
 from settings import home,backups,settings,acf,root
 from steam_manifest import parts,read_manifest,compare
-from steam_blocks import steam,valid
+from steam_blocks import steam,valid,same_volume
 from preflight import check,unique,safe_block
 from offline_engine import durable,statefile,saved,state,digest
 from layout import layout
@@ -56,6 +56,28 @@ def open_project(meta):
     for x in (ws,dest):
         check(x.resolve()==x,'Linked jobs folder')
     return ws,dest
+
+def preparation_inputs(meta):
+    # Preserve depot order, which determines plan-N.json numbering. Bind
+    # partial preparations to the manifest bytes as well as their IDs.
+    rows=[]
+    for d in meta['depots']:
+        for k in ('oldId','newId'):
+            name=str(d['depot'])+'_'+d[k]+'.manifest'
+            with (steam/'depotcache'/name).open('rb') as source:
+                rows.append([name,hashlib.file_digest(source,'sha256').hexdigest()])
+    return dict(format=1,job=folder_id(meta),game=str(root),manifests=rows)
+
+
+def reusable_preparation(v,meta):
+    if not v.exists() or not any(v.iterdir()):return True
+    marker=safe_block(v/'preparing.json')
+    if not marker.is_file():return False
+    try:previous=state(marker,{})
+    except ValueError:return False
+    return previous==preparation_inputs(meta)
+
+
 def choose_cycle(meta):
     # Never move, truncate or reuse a completed transaction. Its workspace
     # and vault remain a pair, even if the next preparation is interrupted.
@@ -69,11 +91,9 @@ def choose_cycle(meta):
         if not done.exists() and not undo.exists():
             check(not any((v/phase/'transaction.json').exists() for phase in ('write','undo')),
                   '已有写入进度，不能重建此任务')
-            # Without an index this can only be a pre-activation preparation.
-            # saved() still requires every previously generated plan to match.
-            if not (v/'index.json').exists():return
-            # A superseded plan has no transaction.
-            # Keep its plans and old blocks intact when replanning this build.
+            # An interrupted preparation may already have saved plans.
+            # Never mix those files with another manifest, even on the same build.
+            if not (v/'index.json').exists() and reusable_preparation(v,meta):return
             meta['cycle']=meta.get('cycle',0)+1
             continue
         check(done.is_file() and undo.is_file(),'该版本已有完成记录，请检查 Steam 安装状态。')
@@ -133,8 +153,9 @@ def preview(meta):
         return amount
     c=pending(work/'patch-cache',added)
     g=pending(v,removed,True)+protect+savebytes
-    sizes={'cache':c,'backup':g,'game':extra}
-    needs=required_volumes([(work,c,2),(v,g,3),(root,extra,2),(steam,0,2)])
+    steam_space=0 if same_volume(steam,work) else c
+    sizes={'cache':c,'backup':g,'game':extra,'steam':steam_space}
+    needs=required_volumes([(work,c,2),(v,g,3),(root,extra,2),(steam,steam_space,2)])
     for volume,(need,margin) in needs.items():
         check(shutil.disk_usage(volume).free>need+margin*2**30,f'{volume} 没有足够的临时空间和安全余量。')
     return dict(files=len(seen),created=created,deleted=deleted,modified=len(seen)-created-deleted,blocks=len(added),unpacked=new,write=total,old=old,protect=protect,saves=savebytes,space=sizes)
@@ -146,11 +167,15 @@ def prepare(meta):
     check(not any((v/phase/name).exists() for phase in ('write','undo') for name in ('transaction.json','complete.json')),
           '已有写入进度，不能重建此任务')
     for folder in (work,v):folder.mkdir(exist_ok=True,parents=True)
+    inputs=preparation_inputs(meta)
+    marker=safe_block(v/'preparing.json')
+    if marker.exists():check(state(marker,{})==inputs,'准备期间清单已更换，请重新计算。')
+    else:statefile(marker,inputs)
     snap_saves(v.parent/('saves-'+time.strftime('%Y%m%d-%H%M%S')+'-'+str(time.time_ns()%10000000)))
-    for d in meta['depots']:
-        for k in ('oldId','newId'):
-            name=str(d['depot'])+'_'+d[k]+'.manifest'
-            saved(v/name,(steam/'depotcache'/name).read_bytes())
+    for name,expected in inputs['manifests']:
+        raw=(steam/'depotcache'/name).read_bytes()
+        check(hashlib.sha256(raw).hexdigest()==expected,'准备期间清单已更换，请重新计算。')
+        saved(safe_block(v/name),raw)
     for i,p in enumerate(generate(meta)):
         events.progress('保护旧版数据',Path(p['name']).name,force=True)
         raw=json.dumps(p,separators=(',',':')).encode('utf-8')
@@ -176,6 +201,7 @@ def prepare(meta):
                     check(valid(safe_block(dest),n,h),'旧版恢复块回读失败。')
         print('已保护',p['name'])
     check(meta['files'],'Empty')
+    check(preparation_inputs(meta)==inputs,'准备期间清单已更换，请重新计算。')
     content=json.dumps(meta,ensure_ascii=False).encode('utf-8')
     saved(v/'index.json',content)
     check(not (v/'write'/'transaction.json').exists(),'任务状态变更')
