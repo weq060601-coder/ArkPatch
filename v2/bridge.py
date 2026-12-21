@@ -15,14 +15,21 @@ import repair
 import same_build
 from events import emit,progress,Paused,checkpoint
 from version_index import versions, CacheError, sources
+from steam_manifest import acf_fields, idle_update_flags
 
 HERE=Path(__file__).resolve().parent
 GIB=2**30
 def hashfile(f):
     with f.open('rb') as h:return hashlib.file_digest(h,'sha256').hexdigest()
 def raw_status():
-    text=cfg.acf.read_text(encoding='utf-8-sig')
+    raw=cfg.acf.read_bytes()
+    text=raw.decode('utf-8-sig')
+    try:fields=acf_fields(raw)['appstate']
+    except (RuntimeError,UnicodeError,ValueError):fields=None
     def get(k):
+        if fields is not None:
+            v=fields.get(k.casefold())
+            return v if isinstance(v,str) and v.isascii() and v.isdecimal() else '0'
         m=re.search(r'"'+k+r'"\s+"(\d+)"',text)
         return m[1] if m else '0'
     check(get('appid')==cfg.APP_ID,'没有找到游戏的 Steam 安装记录。')
@@ -184,6 +191,13 @@ def verify_source(m,only=None,*,scan=False):
         return damaged
     if marker.is_file():marker.unlink()
 
+def peer_block_message(peer):
+    if peer.get('phase') in ('missing','invalid'):
+        label='恢复目录不可用（请检查备份盘是否已连接）' if peer.get('phase')=='missing' else '异常的任务记录'
+        return f'检测到方舟专版存在{label}。请保持 Steam 和游戏关闭，先检查并恢复方舟专版备份盘或核对任务记录，恢复连接后才能继续。'
+    label='未完成的回滚' if peer.get('phase')=='undo' else '未完成的写入'
+    return f'检测到方舟专版有{label}。请保持 Steam 和游戏关闭，切回原来的方舟专版继续恢复，勿在此版本开始新任务或清理缓存。'
+
 def status():
     r=raw_status()
     r['pathIssue']='ok'
@@ -203,6 +217,15 @@ def status():
     if rollback:
         mode,title,detail='resume','上次回滚尚未完成','请保持 Steam 和游戏关闭，继续恢复到版本 '+m['build']+'。'
         r['rollback']=True
+    peer=cfg.peer_interrupted()
+    if peer:
+        mode='peer'
+        failure=None
+        r.pop('rollback',None)
+        titles={'undo':'方舟专版有未完成的回滚','write':'方舟专版有未完成的写入','missing':'请检查方舟专版的恢复目录'}
+        title=titles.get(peer['phase'],'请检查方舟专版的任务记录')
+        detail=peer_block_message(peer)
+        r.update(peerEdition='ark',peerPhase=peer['phase'],peerApp=peer['app'])
     if mode in ('available','continue','repair'):
         # Only an unstarted task may be superseded. Never reinterpret an
         # in-flight transaction using a fresh public depot manifest.
@@ -282,6 +305,17 @@ def same_update(m):
     current=parts()
     check(jobid(current)==jobid(m) and content_ids(current)==content_ids(m),'检测到另一版本或内容包，请重新检查')
 
+def require_steam_paused():
+    raw=cfg.acf.read_bytes()
+    fields=acf_fields(raw)['appstate']
+    flags=fields.get('stateflags','')
+    check(idle_update_flags(flags) and (int(flags)&512==512),'请先在 Steam 下载页暂停本游戏的更新，再继续。')
+def missing_patch_cache(m):
+    for row in m['files']:
+        p=load(row,allow_missing=True)
+        for file,(size,_) in unique(p):
+            if not file.is_file() or file.stat().st_size!=size:return True
+    return False
 def authorize_repair(m,approved):
     check(verification_failure(m),'未检测到旧版差异，请重新检查。')
     scan=state(cfg.workspace/'repair-scan.json',{})
@@ -292,6 +326,7 @@ def authorize_repair(m,approved):
     if needed:
         check(proc(),'缺少旧版修复块。请登录 Steam 并保持更新暂停，再点「扫描修复」。')
         require_safe()
+        require_steam_paused()
         same_update(m)
         transfer(m,needed,repair=True)
     checkpoint()
@@ -300,6 +335,8 @@ def authorize_repair(m,approved):
     return quote['scan']
 
 def worker(key,approved=''):
+    peer=cfg.peer_interrupted()
+    check(not peer,peer_block_message(peer) if peer else '')
     repair_id=None
     m=audit()
     check(jobid(m)==key and cfg.workspace==open_project(m)[0],'任务版本已改变')
@@ -310,7 +347,9 @@ def worker(key,approved=''):
         quiet()
     else:
         same_update(m)
-        if proc():require_safe()
+        if proc():
+            require_safe()
+            if missing_patch_cache(m):require_steam_paused()
         else:quiet()
         if approved:
             repair_id=authorize_repair(m,approved)
@@ -340,6 +379,8 @@ def plan_id(meta,result):
 def execute(action,key='',approved=''):
     if action=='status':
         emit('status',**status());return
+    peer=cfg.peer_interrupted()
+    check(not peer,peer_block_message(peer) if peer else '')
     if action=='worker':
         with locked('writer.lock'):worker(key)
         return
@@ -387,6 +428,9 @@ def execute(action,key='',approved=''):
             return
         if action=='continue':
             check(now['mode'] in ('resume','continue'),'没有可继续的任务。')
+            if now['mode']=='continue' and proc() and missing_patch_cache(audit()):
+                require_safe()
+                require_steam_paused()
             launch_worker(key);return
         check(action in ('plan','apply') and now['mode']=='available','目前没有可处理的更新。')
         if action=='apply':require_safe()
@@ -401,8 +445,9 @@ def execute(action,key='',approved=''):
         require_safe()
         current=parts()
         check(jobid(current)==key and content_ids(meta)==content_ids(current),'版本或内容包已变化，请重新检查。')
+        if result['space']['cache']>0:require_steam_paused()
         cfg.validate_paths()
-        prepare(meta)
+        prepare(meta,expected_saves=result['saves'])
         work,_=open_project(meta)
         statefile(work/'amounts.json',result)
         launch_worker(key)

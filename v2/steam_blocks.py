@@ -4,7 +4,7 @@ from pathlib import Path
 from events import progress,checkpoint
 from preflight import audit,load,unique,cache,check,acf
 from settings import steam, APP_ID, client_apps
-from steam_manifest import require_public
+from steam_manifest import require_public, acf_fields, idle_update_flags
 out=client_apps/'content'
 def steam_io():
     # The client's lifetime is independent of the UI and its pipes.
@@ -156,9 +156,18 @@ class Requests:
             check(known or uncertain,'Steam 的原有同名数据块校验失败，请先核对 '+src.name)
             with ordered_handle(src) as handle:
                 check(output_id(src)==inode,'Steam 数据块已更换，请重新检查。')
-                if valid(src,n,h):return False
                 before=stamp(src)
-                if known:digest=hashlib.file_digest(handle,'sha256').hexdigest()
+                check_sha1=before[3]==n
+                if check_sha1 or known:
+                    s1=hashlib.sha1() if check_sha1 else None
+                    s2=hashlib.sha256() if known else None
+                    total_read=0
+                    while chunk:=handle.read(1024*1024):
+                        total_read+=len(chunk)
+                        if s1:s1.update(chunk)
+                        if s2:s2.update(chunk)
+                    if s1 and total_read==n and s1.hexdigest()==h:return False
+                    if s2:digest=s2.hexdigest()
             if stamp(src)!=before:raise OutputBusy()
             partial=src.with_name('.arkpatch-'+os.urandom(16).hex()+'.partial')
             if known:
@@ -174,12 +183,17 @@ class Requests:
         self.issued.add(src.name)
         return True
 
-    def verified(self,src):
+    def verified(self,src,cleanup=None):
         # Caller has read back and validated the matching cache block.
         self.pending.pop(src.name,None)
         self.intents.pop(src.name,None)
         self.issued.discard(src.name)
-        self.deferred.extend(self.collect(self.partials.pop(src.name,[])))
+        entries=self.partials.pop(src.name,[])
+        if cleanup is not None:entries=[*entries,cleanup]
+        retained=self.collect(entries)
+        for item in retained:
+            if item not in self.deferred:self.deferred.append(item)
+        return bool(retained)
 
     @staticmethod
     def collect(entries):
@@ -187,7 +201,9 @@ class Requests:
         # A subsequent job can finish cleanup after a transient sharing error.
         retained=[]
         for name,identity,digest in entries:
-            if not re.fullmatch(r'\.arkpatch-[a-f0-9]{32}\.partial',name):continue
+            if not (re.fullmatch(r'\.arkpatch-[a-f0-9]{32}\.partial',name) or
+                    re.fullmatch(APP_ID+r'_\d+_[a-f0-9]{40}\.chunk',name)):
+                continue
             if not discard_verified(out/name,identity,digest):retained.append([name,identity,digest])
         return retained
 
@@ -202,6 +218,17 @@ def reserve_space(amount):
         check(shutil.disk_usage(out.anchor).free>amount+2**31,'Steam 所在磁盘空间不足，已保留缓存。')
 
 
+def verify_cached(f,size,h):
+    for attempt in range(8):
+        try:
+            data=f.read_bytes()
+            check(len(data)==size and hashlib.sha1(data).hexdigest()==h,'缓存文件核对失败')
+            return
+        except PermissionError:
+            if attempt==7:raise OutputBusy()
+            time.sleep(.1)
+
+
 def transfer(meta,needed,*,repair=False):
     stage='下载旧版修复块' if repair else '下载补丁'
     cache.mkdir(exist_ok=True)
@@ -209,22 +236,58 @@ def transfer(meta,needed,*,repair=False):
     check(cache.resolve()==cache,'缓存路径指向其他目录')
     requests=Requests(meta)
     recovered=False
-    for ix,(f,(size,h)) in enumerate(needed.items()):
-        if ix%16==0:progress('检查下载缓存',f'已检查 {ix} / {len(needed)} 块',ix,len(needed))
-        check(f.resolve()==f and not f.is_symlink() and (not f.exists() or f.stat().st_nlink==1),'缓存文件路径异常')
-        depot=f.name.split('-')[0]
-        check(depot in {str(d['depot']) for d in meta['depots']} and re.fullmatch('[a-f0-9]{40}',h),'unknown block')
-        src=out/f'{APP_ID}_{depot}_{h}.chunk'
-        check(f==cache/f'{depot}-{h}.bin','缓存块与请求不匹配')
-        if valid(f,size,h):
-            if src.name in requests.partials or src.name in requests.pending:
-                requests.verified(src)
-                recovered=True
-            continue
-        try:output_id(src)
-        except (PermissionError,FileNotFoundError):pass
-        todo[src]=(f,depot,h,size)
-    if recovered:requests.save()
+    precheck_done=False
+    try:
+        for ix,(f,(size,h)) in enumerate(needed.items()):
+            if ix%16==0:progress('检查下载缓存',f'已检查 {ix} / {len(needed)} 块',ix,len(needed))
+            check(f.resolve()==f and not f.is_symlink() and (not f.exists() or f.stat().st_nlink==1),'缓存文件路径异常')
+            depot=f.name.split('-')[0]
+            check(depot in {str(d['depot']) for d in meta['depots']} and re.fullmatch('[a-f0-9]{40}',h),'unknown block')
+            src=out/f'{APP_ID}_{depot}_{h}.chunk'
+            check(f==cache/f'{depot}-{h}.bin','缓存块与请求不匹配')
+            if valid(f,size,h):
+                if src.name in requests.partials or src.name in requests.pending:
+                    cleanup=None
+                    preserve_pending=False
+                    if src.name in requests.pending:
+                        try:
+                            inode=output_id(src)
+                            if inode and requests.pending.get(src.name)==inode:
+                                identity=stamp(src)
+                                if identity[3]==size:
+                                    cached=f.read_bytes()
+                                    if len(cached)==size and hashlib.sha1(cached).hexdigest()==h:
+                                        cleanup=[src.name,identity,hashlib.sha256(cached).hexdigest()]
+                        except (PermissionError,OutputBusy):
+                            preserve_pending=True
+                        except (FileNotFoundError,OSError,RuntimeError):
+                            cleanup=None
+                    if preserve_pending:
+                        retained=requests.collect(requests.partials.pop(src.name,[]))
+                        for item in retained:
+                            if item not in requests.deferred:requests.deferred.append(item)
+                        recovered=True
+                        if retained:
+                            requests.save()
+                            recovered=False
+                    else:
+                        retained=requests.verified(src,cleanup=cleanup)
+                        recovered=True
+                        if retained:
+                            requests.save()
+                            recovered=False
+                continue
+            try:output_id(src)
+            except (PermissionError,FileNotFoundError):pass
+            todo[src]=(f,depot,h,size)
+        precheck_done=True
+    finally:
+        if recovered:
+            try:
+                requests.save()
+                recovered=False
+            except OSError:
+                if precheck_done:raise
     total=len(needed)
     print('Steam blocks',total,'pending',len(todo),'cache bytes',sum(x[0] for x in needed.values()),flush=True)
     amount=sum(x[3] for x in todo.values())
@@ -232,70 +295,140 @@ def transfer(meta,needed,*,repair=False):
     finished=0
     progress(stage,f'已缓存 {total-len(todo)} / {total} 块',0,amount,force=True)
     busy=set()
-    for attempt in range(4):
-        # Quarantined bytes still consume space on retries. Recheck the
-        # remaining requirement before sending another round to Steam.
-        reserve_space(sum(item[3] for item in todo.values()))
-        pending=list(todo);active={}
-        busy.clear()
-        while pending or active:
-            changed=False
-            for src in active:changed=requests.observe(src) or changed
-            if changed:requests.save()
-            checkpoint()
-            now=time.monotonic()
-            progress(stage,f'已校验 {total-len(todo):,} / {total:,} 块   ·   第 {attempt+1} 轮',finished,amount,finished/max(.1,now-started))
-            for src in list(active):
-                f,depot,h,n=todo[src]
-                if valid(src,n,h):
-                    try:
-                        inode=output_id(src)
-                        owned=bool(inode) and requests.pending.get(src.name)==inode and src.name in requests.issued
-                        if not owned or not same_volume(src,f):
-                            from offline_engine import durable
-                            identity=stamp(src)
-                            data=src.read_bytes()
-                            if len(data)!=n or hashlib.sha1(data).hexdigest()!=h:raise OutputBusy()
-                            durable(f,data)
-                            check(valid(f,n,h),'缓存文件核对失败')
-                            if owned and identity[1]==inode:
-                                discard_verified(src,identity,hashlib.sha256(data).hexdigest())
-                        else:
-                            os.replace(src,f)
-                            check(valid(f,n,h),'缓存文件核对失败')
-                    except (PermissionError,FileNotFoundError,OutputBusy):
-                        busy.add(src)
-                        if now-active[src]>42:del active[src]
-                        continue
-                    requests.verified(src)
-                    finished+=n
-                    del active[src];del todo[src]
-                elif now-active[src]>42:del active[src]
-            if pending and len(active)<=7:
-                check(proc(),'Steam has exited')
-                cur=acf.read_text(encoding='utf-8-sig')
-                require_public(cur)
-                check(all(re.search(r'"'+k+r'"\s+"'+str(v)+r'"',cur) for k,v in [('appid',APP_ID),('buildid',meta['build']),('TargetBuildID',meta['target']),('BytesStaged',0),('BytesDownloaded',0)]),'Steam state changed')
-                batch=[]
-                for src in pending[:9]:
-                    f,depot,h,n=todo[src]
-                    active[src]=now
-                    try:
-                        if not valid(src,n,h) and requests.reserve(src,n,h):
-                            batch.append((depot,h))
-                    except (PermissionError,FileNotFoundError,OutputBusy):
-                        # Keep polling this output, and send the rest of the batch.
-                        busy.add(src)
-                del pending[:9]
-                if batch:
+    dirty=False
+    completed_loop=False
+    def check_space():
+        raw_amount=sum(item[3] for item in todo.values())
+        free_cache=shutil.disk_usage(cache).free
+        free_out=free_cache if same_volume(out,cache) else shutil.disk_usage(out.anchor).free
+        if free_cache>raw_amount+2**31 and free_out>raw_amount+2**31:return
+        reclaimable=0
+        for src,(f,depot,h,n) in todo.items():
+            if not same_volume(src,f):continue
+            try:
+                inode=output_id(src)
+                if inode and requests.pending.get(src.name)==inode and valid(src,n,h):
+                    reclaimable+=n
+            except (PermissionError,FileNotFoundError,OSError,RuntimeError):
+                continue
+        amount_needed=raw_amount-reclaimable
+        check(free_cache>amount_needed+2**31,'low cache space')
+        if not same_volume(out,cache):
+            check(free_out>amount_needed+2**31,'Steam 所在磁盘空间不足，已保留缓存。')
+    def check_steam_state():
+        check(proc(),'Steam has exited')
+        raw_acf=acf.read_bytes()
+        require_public(raw_acf.decode('utf-8-sig'))
+        acf_state=acf_fields(raw_acf)['appstate']
+        flags=acf_state.get('stateflags','')
+        check(all(acf_state.get(k)==str(v) for k,v in [('appid',APP_ID),('buildid',meta['build']),('targetbuildid',meta['target']),('bytesstaged',0),('bytesdownloaded',0)])
+              and acf_state.get('stagingsize','0')=='0'
+              and not acf_state.get('stageddepots')
+              and not acf_state.get('mounteddepots')
+              and idle_update_flags(flags)
+              and (int(flags)&512==512),
+              'Steam state changed')
+    def ingest_ready(src,f,n,h):
+        nonlocal dirty,finished
+        if requests.observe(src):
+            requests.save()
+            dirty=False
+        if not os.path.lexists(src):
+            if valid(f,n,h):
+                retained=requests.verified(src)
+                dirty=True
+                if retained:
                     requests.save()
-                    dispatch(batch)
-            if now-last>12:
-                print('verified',total-len(todo),'/',total,'elapsed',int(now-started),'s',flush=True);last=now
-            time.sleep(.2)
-        if not todo:break
-        print('retry',len(todo),'missing blocks',flush=True)
-    if amount:requests.save()
+                    dirty=False
+                finished+=n
+                active.pop(src,None)
+                todo.pop(src,None)
+                return True
+            return False
+        identity=stamp(src)
+        if identity[3]!=n:return False
+        data=src.read_bytes()
+        if len(data)!=n or hashlib.sha1(data).hexdigest()!=h:return False
+        inode=output_id(src)
+        owned=bool(inode) and requests.pending.get(src.name)==inode
+        cleanup=None
+        if not owned or not same_volume(src,f):
+            from offline_engine import durable
+            if stamp(src)!=identity:raise OutputBusy()
+            durable(f,data)
+            verify_cached(f,n,h)
+            if owned and identity[1]==inode:
+                cleanup=[src.name,identity,hashlib.sha256(data).hexdigest()]
+        else:
+            if stamp(src)!=identity:raise OutputBusy()
+            os.replace(src,f)
+            verify_cached(f,n,h)
+        retained=requests.verified(src,cleanup=cleanup)
+        dirty=True
+        if retained:
+            requests.save()
+            dirty=False
+        finished+=n
+        active.pop(src,None)
+        todo.pop(src,None)
+        return True
+    try:
+        for attempt in range(4):
+            # Quarantined bytes still consume space on retries. Recheck the
+            # remaining requirement before sending another round to Steam.
+            check_space()
+            pending=list(todo);active={}
+            busy.clear()
+            while pending or active:
+                changed=False
+                for src in active:changed=requests.observe(src) or changed
+                if changed:
+                    requests.save()
+                    dirty=False
+                checkpoint()
+                now=time.monotonic()
+                progress(stage,f'已校验 {total-len(todo):,} / {total:,} 块   ·   第 {attempt+1} 轮',finished,amount,finished/max(.1,now-started))
+                for src in list(active):
+                    f,depot,h,n=todo[src]
+                    try:
+                        ready=ingest_ready(src,f,n,h)
+                    except (PermissionError,FileNotFoundError,OutputBusy):
+                        busy.add(src)
+                        ready=False
+                    if not ready and now-active[src]>42:del active[src]
+                if pending and len(active)<=7:
+                    check_steam_state()
+                    batch=[]
+                    for src in pending[:9]:
+                        f,depot,h,n=todo[src]
+                        try:
+                            if ingest_ready(src,f,n,h):continue
+                            active[src]=now
+                            if requests.reserve(src,n,h):
+                                batch.append((depot,h))
+                        except (PermissionError,FileNotFoundError,OutputBusy):
+                            # Keep polling this output, and send the rest of the batch.
+                            active[src]=now
+                            busy.add(src)
+                    del pending[:9]
+                    if batch:
+                        check_steam_state()
+                        requests.save()
+                        dirty=False
+                        dispatch(batch)
+                if now-last>12:
+                    print('verified',total-len(todo),'/',total,'elapsed',int(now-started),'s',flush=True);last=now
+                time.sleep(.2)
+            if not todo:break
+            print('retry',len(todo),'missing blocks',flush=True)
+        completed_loop=True
+    finally:
+        if dirty:
+            try:
+                requests.save()
+                dirty=False
+            except OSError:
+                if completed_loop:raise
     print('verified',total-len(todo),'/',total,'elapsed',int(time.monotonic()-started),'s',flush=True)
     if busy.intersection(todo):
         raise RuntimeError('Steam 数据块仍被占用，已保留其他下载进度。请稍后继续。')

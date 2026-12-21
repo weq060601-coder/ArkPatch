@@ -280,5 +280,486 @@ class RetryTests(unittest.TestCase):
             dl.dispatch.assert_not_called()
         self.fixture(run)
 
+    def test_resumed_same_and_cross_drive_chunk_cleanup(self):
+        from pathlib import Path
+        def run(m,arr,acf):
+            self.simulate()
+            # 1) Same-drive resumed owned chunk moves without leaving leftover .chunk in out.
+            f,src,needed=self.block(data=b'same-drive-ok')
+            def stop():
+                if src.exists():raise events.Paused('pause')
+            dl.dispatch.side_effect=lambda batch:src.write_bytes(b'half')
+            with patch.object(dl,'checkpoint',stop),self.assertRaises(events.Paused):dl.transfer(m,needed)
+            src.write_bytes(b'same-drive-ok')
+            dl.transfer(m,needed)
+            self.assertFalse(src.exists())
+            self.assertEqual(f.read_bytes(),b'same-drive-ok')
+            # 2) Cross-drive resumed owned chunk reads src once and removes it.
+            f2,src2,needed2=self.block(data=b'cross-drive-ok')
+            def stop2():
+                if src2.exists():raise events.Paused('pause')
+            dl.dispatch.side_effect=lambda batch:src2.write_bytes(b'half')
+            with patch.object(dl,'checkpoint',stop2),self.assertRaises(events.Paused):dl.transfer(m,needed2)
+            src2.write_bytes(b'cross-drive-ok')
+            real_read=Path.read_bytes
+            reads=[]
+            def count_read(self_path):
+                reads.append(self_path)
+                return real_read(self_path)
+            with patch.object(dl,'same_volume',return_value=False),patch.object(Path,'read_bytes',count_read):
+                dl.transfer(m,needed2)
+            self.assertEqual(reads.count(src2),1)
+            self.assertEqual(reads.count(f2),1)
+            self.assertFalse(src2.exists())
+            self.assertEqual(f2.read_bytes(),b'cross-drive-ok')
+        self.fixture(run)
+
+    def test_state_rechecked_before_dispatch_and_pause_bit_required(self):
+        import steam_manifest as sm
+        def run(m,arr,acf):
+            self.simulate()
+            f,src,one=self.block();src.write_bytes(b'expected-data')
+            g,other,two=self.block(data=b'second')
+            real=eng.durable
+            def during_copy(path,buf):
+                real(path,buf)
+                if path==f:
+                    eng.acf.write_bytes(acf.replace(b'"InstalledDepots"',b'"StagedDepots" { "2399831" { "manifest" "123" } } "InstalledDepots"'))
+            after=[]
+            def send(batch):
+                if sm.acf_fields(eng.acf.read_bytes())['appstate'].get('stageddepots'):after.append(True)
+                other.write_bytes(b'second')
+            dl.dispatch.side_effect=send
+            with patch.object(eng,'durable',side_effect=during_copy):
+                with self.assertRaisesRegex(RuntimeError,'Steam state changed'):dl.transfer(m,one|two)
+            self.assertFalse(after)
+            # Pause bit 512 cleared (550 -> 38) blocks second retry dispatch.
+            eng.acf.write_bytes(acf)
+            f2,src2,needed=self.block(data=b'third-block')
+            def drop_pause(batch):
+                eng.acf.write_bytes(acf.replace(b'"StateFlags"\t"550"',b'"StateFlags"\t"38"'))
+            dl.dispatch.reset_mock();dl.dispatch.side_effect=drop_pause
+            with self.assertRaisesRegex(RuntimeError,'Steam state changed'):dl.transfer(m,needed)
+            self.assertEqual(dl.dispatch.call_count,1)
+            # Active operation flags block dispatch immediately.
+            dl.dispatch.reset_mock()
+            for flag in (64,256,65536,131072,524288,1048576,2097152,4194304):
+                eng.acf.write_bytes(acf.replace(b'"StateFlags"\t"550"',f'"StateFlags"\t"{514|flag}"'.encode()))
+                with self.assertRaisesRegex(RuntimeError,'Steam state changed'):dl.transfer(m,needed)
+            dl.dispatch.assert_not_called()
+        self.fixture(run)
+
+    def test_reordered_installed_depots_and_missing_staging_size(self):
+        import steam_manifest as sm
+        def run(m,arr,acf):
+            changed=acf.replace(b'"buildid"\t"111"',b'"buildid" // current\n "111"\n "UserConfig" { "buildid" "111" }')
+            changed=changed.replace(b'\t"StagingSize"\t"0"\n',b'')
+            reordered=changed.decode('utf-8').replace(
+                '"manifest" "10" "size" "100"', '"size" "100" "manifest" "10"')
+            eng.acf.write_text(reordered,encoding='utf-8')
+            ver=(m['target'],{d['depot']:d['newId'] for d in m['depots']})
+            with patch('version_index.versions',return_value=ver):
+                parsed=sm.parts()
+            self.assertEqual(parsed['target'],'222')
+            eng.run()
+            data=sm.acf_fields(eng.acf.read_bytes())['appstate']
+            self.assertTrue((eng.vault/'write'/'complete.json').is_file())
+            self.assertEqual((data['buildid'],data['userconfig']['buildid']),('222','111'))
+            self.assertNotIn('stagingsize',data)
+            eng.run(True)
+            data_back=sm.acf_fields(eng.acf.read_bytes())['appstate']
+            self.assertEqual(data_back['buildid'],'111')
+        self.fixture(run)
+
+    def test_precheck_tampered_chunk_preserved_and_busy_keeps_ownership(self):
+        def run(m,arr,acf):
+            self.simulate()
+            f,src,needed=self.block(data=b'expected-data')
+            f.write_bytes(b'expected-data')
+            src.write_bytes(b'tampered-different-size')
+            j=dl.Requests(m);j.pending[src.name]=src.stat().st_ino;j.save()
+            dl.transfer(m,needed)
+            # Size differs from verified cache block so tampered file must NOT be deleted.
+            self.assertEqual(src.read_bytes(),b'tampered-different-size')
+            # Transient PermissionError during precheck preserves pending ownership.
+            f2,src2,n2=self.block(data=b'second-data')
+            f2.write_bytes(b'second-data');src2.write_bytes(b'second-data')
+            j2=dl.Requests(m);j2.pending[src2.name]=src2.stat().st_ino;j2.save()
+            real_id=dl.output_id
+            with patch.object(dl,'output_id',side_effect=lambda p:(_ for _ in ()).throw(PermissionError('busy')) if p==src2 else real_id(p)):
+                dl.transfer(m,n2)
+            self.assertTrue(src2.exists())
+            self.assertIn(src2.name,eng.state(j2.path,{})['pending'])
+            dl.transfer(m,n2)
+            self.assertFalse(src2.exists())
+        self.fixture(run)
+
+    def test_status_reads_top_level_appstate_after_commit_and_rollback(self):
+        import bridge as ui
+        import version_index as vi
+        def run(m,arr,acf):
+            self.prepare_inputs(m)
+            changed=acf.replace(b'"buildid"\t"111"',b'"buildid" // current\n "111"\n "UserConfig" { "buildid" "111" }')
+            eng.acf.write_bytes(changed)
+            ver=(m['target'],{d['depot']:d['newId'] for d in m['depots']})
+            with (patch.object(vi,'versions',return_value=ver),
+                  patch.object(ui,'versions',return_value=ver),
+                  patch.object(ui.cfg,'steam',pj.steam),
+                  patch.object(ui,'sources',return_value=('fixture',[])),
+                  patch.object(ui,'proc',return_value=True)):
+                eng.run()
+                after=ui.status()
+                self.assertEqual((after['build'],after['mode']),('222','current'))
+                eng.run(True)
+                rolled=ui.status()
+                self.assertEqual((rolled['build'],rolled['mode']),('111','available'))
+        self.fixture(run)
+
+    def test_partial_snapshot_missing_file_requotes_and_blocks_before_copy(self):
+        def run(m,arr,acf):
+            _,plans=self.prepare_inputs(m)
+            base=eng.root/'ShooterGame'/'Saved'/'Config';base.mkdir(parents=True,exist_ok=True)
+            unit=1024*1024
+            for i in range(3):(base/f'{i}.ini').write_bytes(bytes([i])*unit)
+            count=0
+            def pause_on_third(stage,*a,**kw):
+                nonlocal count
+                if stage=='备份存档':
+                    count+=1
+                    if count==3:raise events.Paused()
+            with patch.object(events,'progress',side_effect=pause_on_third),self.assertRaises(events.Paused):
+                pj.prepare(dict(m,files=[]))
+            _,v=pj.open_project(m)
+            folder=next(v.parent.glob('saves-*/saves-partial.json')).parent
+            backups=sorted(folder.rglob('*.ini'))
+            self.assertEqual(len(backups),2)
+            backups[0].rename(self.path/'removed-backup.ini')
+            _,verified=pj.resumable_save_dir(v.parent)
+            self.assertEqual(len(verified),1)
+            def tight(vol):
+                return Mock(free=3*2**30+unit+unit//2 if vol==v.anchor.upper() else 10**12)
+            task=dict(m,files=[])
+            with (patch.object(pj,'generate',side_effect=lambda meta:iter(plans)),
+                  patch.object(pj.shutil,'disk_usage',side_effect=tight),
+                  self.assertRaisesRegex(RuntimeError,'没有足够的临时空间')):
+                pj.preview(task)
+            self.assertEqual(len(list(v.parent.rglob('*.ini'))),1)
+            self.assertFalse((v/'index.json').exists())
+            with (patch.object(pj,'generate',side_effect=lambda meta:iter(plans)),
+                  patch.object(pj.shutil,'disk_usage',return_value=Mock(free=10**12))):
+                q=pj.preview(task)
+                self.assertEqual(q['saves'],2*unit)
+                pj.prepare(task,expected_saves=q['saves'])
+            self.assertTrue((v/'index.json').is_file())
+            self.assertEqual(len(list(v.parent.rglob('*.ini'))),3)
+        self.fixture(run)
+
+    def test_readback_delayed_more_than_8_polls(self):
+        from pathlib import Path
+        def run(m,arr,acf):
+            self.simulate()
+            f,src,needed=self.block()
+            dl.dispatch.side_effect=lambda batch:src.write_bytes(b'expected-data')
+            original=Path.read_bytes
+            reads=0
+            def delayed(p):
+                nonlocal reads
+                if p==f and p.exists():
+                    reads+=1
+                    if reads<=8:raise PermissionError('temporary busy')
+                return original(p)
+            with patch.object(Path,'read_bytes',delayed):dl.transfer(m,needed)
+            self.assertTrue(dl.valid(f,*needed[f]))
+            self.assertEqual(dl.dispatch.call_count,1)
+        self.fixture(run)
+
+    def test_peer_interrupted_blocks_status_actions_and_supports_custom_backups(self):
+        import bridge as ui
+        def run(m,arr,acf):
+            base_dir=self.path/'UniversalPreview'
+            base_dir.mkdir(parents=True)
+            custom_backups=self.path/'CustomPeerBackups'
+            rec=custom_backups/'Patch-111-222'/'recovery'
+            for phase in ('write','undo'):
+                d=rec/phase;d.mkdir(parents=True,exist_ok=True)
+                (rec/'index.json').write_bytes(b'{}')
+                (d/'transaction.json').write_bytes(b'{}')
+                # Legacy ARK active.json omitting 'record' and 'appid'
+                eng.statefile(self.path/'active.json',{'job':'111-222','hash':'a'*64,'backups':str(custom_backups)})
+                with (patch.object(ui.cfg,'base',base_dir),
+                      patch.object(ui,'sources',return_value=('fixture',[])),
+                      patch.object(ui,'proc',return_value=False)):
+                    self.assertEqual(ui.cfg.interrupted(),'2399830')
+                    st=ui.status()
+                    self.assertEqual(st['mode'],'peer')
+                    self.assertEqual(st['peerEdition'],'ark')
+                    self.assertEqual(st['peerPhase'],phase)
+                    for action in ('plan','apply','continue','clean','cache'):
+                        with self.assertRaisesRegex(RuntimeError,'方舟专版'):
+                            ui.execute(action,'111-222')
+                    with self.assertRaisesRegex(RuntimeError,'方舟专版'):
+                        ui.worker('111-222')
+                    with self.assertRaisesRegex(RuntimeError,'方舟专版'):
+                        eng.run(phase=='undo')
+                (d/'complete.json').write_bytes(b'{}')
+            with patch.object(ui.cfg,'base',base_dir):
+                self.assertIsNone(ui.cfg.peer_interrupted())
+        self.fixture(run)
+
+    def test_staging_delta_conflict_preserves_existing_and_recovers_stuck_job(self):
+        def run(m,arr,acf):
+            store=eng.acf.parent.parent/('ArkPatch-staging-'+eng.APP_ID+'-'+m['target'])
+            store.mkdir()
+            delta=next((eng.acf.parent/'downloading').glob('depot_2399832_*.delta'))
+            parked=store/delta.name
+            parked.write_bytes(b'previous update metadata')
+            marker=eng.vault/'write'/'transaction.json'
+            marker.parent.mkdir(parents=True,exist_ok=True)
+            ready={'index':eng.index_hash,'files':{},'active':None}
+            for row in m['files']:
+                data=b''.join(arr[row['name']][1])
+                (eng.root/row['name']).write_bytes(data)
+                ready['files'][row['name']]=eng.statinfo(eng.root/row['name'])
+            eng.statefile(marker,ready)
+            eng.durable(eng.manifest(m,'original'),acf)
+            eng.run()
+            self.assertEqual(parked.read_bytes(),b'previous update metadata')
+            self.assertTrue((eng.vault/'write'/'complete.json').is_file())
+            done=eng.state(eng.vault/'write'/'complete.json',{})
+            self.assertIn('parked_dir',done)
+            self.assertNotEqual(done['parked_dir'],'ArkPatch-staging-'+eng.APP_ID+'-'+m['target'])
+            eng.run(True)
+            self.assertEqual(parked.read_bytes(),b'previous update metadata')
+            self.assertTrue(delta.is_file())
+            self.assertEqual(eng.acf.read_bytes(),acf)
+        self.fixture(run)
+
+    def test_readback_recovery_repairs_written_block_and_refuses_unsafe_cases(self):
+        def run(m,arr,acf):
+            row=m['files'][0];plan=pf.load(row);path=eng.root/row['name']
+            ix=next(i for i,src,_ in plan['forward'] if src<0)
+            offset,size,h=plan['target']['chunks'][ix]
+            orig=eng.check_build
+            def flip_once(p,rec):
+                if p==path and rec['sha']==plan['target']['sha']:
+                    with path.open('r+b') as f:
+                        f.seek(offset);b=f.read(1);f.seek(offset);f.write(bytes([b[0]^1]))
+                return orig(p,rec)
+            with patch.object(eng,'check_build',side_effect=flip_once),self.assertRaisesRegex(RuntimeError,'readback'):
+                eng.run()
+            eng.run()
+            self.assertTrue((eng.vault/'write'/'complete.json').is_file())
+            for name,(_,after) in arr.items():
+                self.assertEqual((eng.root/name).read_bytes(),b''.join(after))
+        self.fixture(run)
+        def run_refuse_external_edit(m,arr,acf):
+            row=m['files'][0];plan=pf.load(row);path=eng.root/row['name']
+            ix=next(i for i,src,_ in plan['forward'] if src<0)
+            offset,size,h=plan['target']['chunks'][ix]
+            orig=eng.check_build
+            def flip(p,rec):
+                if p==path and rec['sha']==plan['target']['sha']:
+                    with path.open('r+b') as f:
+                        f.seek(offset);b=f.read(1);f.seek(offset);f.write(bytes([b[0]^1]))
+                return orig(p,rec)
+            with patch.object(eng,'check_build',side_effect=flip),self.assertRaisesRegex(RuntimeError,'readback'):
+                eng.run()
+            with path.open('r+b') as f:
+                f.seek(offset+1);b=f.read(1);f.seek(offset+1);f.write(bytes([b[0]^1]))
+            with self.assertRaisesRegex(RuntimeError,'发生变化'):
+                eng.run()
+        self.fixture(run_refuse_external_edit)
+
+    def test_parent_child_path_conflicts_rejected_before_mutation(self):
+        import hashlib, verify_build as vb
+        def run(m,arr,acf):
+            for bad in (
+                [r'Engine\Bundle', r'Engine\Bundle\new.bin'],
+                [r'Engine\Bundle', r'engine\bundle\sub\new.bin'],
+                [r'Engine\Bundle\old.bin', r'Engine\Bundle'],
+            ):
+                with self.assertRaisesRegex(RuntimeError,'文件与目录同名切换'):
+                    pf.check_path_hierarchy(bad)
+            pf.check_path_hierarchy([r'Engine\Dir\a.bin', r'Engine\Dir\b.bin'])
+            pf.check_path_hierarchy([r'Engine\Bundle', r'Engine\Bundle2'])
+            pf.check_path_hierarchy([r'Engine\Bundle', r'Engine\Bundle2\new.bin'])
+            old_path=eng.root/'Engine'/'Bundle'
+            old_path.parent.mkdir(parents=True,exist_ok=True)
+            old_path.write_bytes(b'old-data')
+            sib_path=eng.root/'Engine'/'Bundle2'
+            sib_path.write_bytes(b'sib-data')
+            rec_old=test_v2.test_offline.create([b'old-data'])
+            rec_sib=test_v2.test_offline.create([b'sib-data'])
+            rec_new=test_v2.test_offline.create([b'new-data'])
+            blobs={
+                (2399831,'101'):{r'Engine\Bundle':rec_old, r'Engine\Bundle2':rec_sib},
+                (2399831,'201'):{r'Engine\Bundle2':rec_sib},
+                (2399832,'102'):{},
+                (2399832,'202'):{r'engine\bundle\new.bin':rec_new},
+            }
+            meta=dict(m,depots=[
+                dict(depot=2399831,oldId='101',newId='201',oldSize=16),
+                dict(depot=2399832,oldId='102',newId='202',oldSize=0),
+            ],files=[])
+            with (patch.object(pj,'read_manifest',side_effect=lambda _,dep,mid:blobs[(dep,mid)]),
+                  self.assertRaisesRegex(RuntimeError,'文件与目录同名切换')):
+                list(pj.generate(meta))
+            blobs_ok={
+                (2399831,'101'):{r'Engine\Bundle':rec_old},
+                (2399831,'201'):{r'Engine\Bundle':rec_old},
+                (2399832,'102'):{},
+                (2399832,'202'):{r'Engine\Bundle2\new.bin':rec_new},
+            }
+            meta_ok=dict(m,depots=[
+                dict(depot=2399831,oldId='101',newId='201',oldSize=8),
+                dict(depot=2399832,oldId='102',newId='202',oldSize=0),
+            ],files=[])
+            with patch.object(pj,'read_manifest',side_effect=lambda _,dep,mid:blobs_ok[(dep,mid)]):
+                self.assertEqual(len(list(pj.generate(meta_ok))),1)
+            import json
+            work=self.path/'legacy-conflict'/'work';vault=self.path/'legacy-conflict'/'vault'
+            work.mkdir(parents=True);vault.mkdir(parents=True)
+            plans=[
+                dict(depot=2399831,name=r'Engine\Bundle',old=rec_old,target=dict(absent=True,size=0,sha=None,chunks=[]),forward=[],reverse=[[0,-1,0]]),
+                dict(depot=2399831,name=r'Engine\Bundle\new.bin',old=dict(absent=True,size=0,sha=None,chunks=[]),target=rec_new,forward=[[0,-1,0]],reverse=[]),
+            ]
+            files=[]
+            for i,pl in enumerate(plans):
+                raw=json.dumps(pl,separators=(',',':')).encode()
+                (vault/f'plan-{i}.json').write_bytes(raw)
+                files.append(dict(name=pl['name'],depot=2399831,filename=f'plan-{i}.json',digest=hashlib.sha256(raw).hexdigest()))
+            idx_raw=json.dumps(dict(appid=eng.APP_ID,game=str(eng.root),build='111',target='222',depots=[dict(depot=2399831,oldId='101',newId='201',oldSize=8,newSize=8)],files=files)).encode()
+            (vault/'index.json').write_bytes(idx_raw)
+            idx_hash=hashlib.sha256(idx_raw).hexdigest()
+            eng.statefile(work/'old-verified.json',dict(index=idx_hash,files={r['name']:None for r in files}))
+            with (patch.object(vb,'vault',vault),patch.object(vb,'index_hash',idx_hash),
+                  patch.object(pf,'vault',vault),patch.object(pf,'index_hash',idx_hash),
+                  self.assertRaisesRegex(RuntimeError,'文件与目录同名切换')):
+                vb.verify()
+            self.assertEqual(old_path.read_bytes(),b'old-data')
+            self.assertEqual(sib_path.read_bytes(),b'sib-data')
+            self.assertFalse((vault/'write'/'transaction.json').exists())
+            import re
+            single_acf=re.sub(rb'"SizeOnDisk"\s+"\d+"',b'"SizeOnDisk" "8"',acf.split(b'"InstalledDepots"')[0])
+            single_acf+=b'"InstalledDepots" { "2399831" { "manifest" "101" "size" "8" } }\n}\n'
+            eng.acf.write_bytes(single_acf)
+            with (patch.object(eng,'vault',vault),patch.object(eng,'workspace',work),patch.object(eng,'index_hash',idx_hash),
+                  patch.object(pf,'vault',vault),patch.object(pf,'index_hash',idx_hash),
+                  self.assertRaisesRegex(RuntimeError,'文件与目录同名切换')):
+                eng.run()
+            self.assertEqual(old_path.read_bytes(),b'old-data')
+            self.assertFalse((vault/'write'/'transaction.json').exists())
+        self.fixture(run)
+
+    def test_park_wal_and_multi_block_repair_pause_resume(self):
+        def run_park(m,arr,acf):
+            folder=eng.acf.parent/'downloading'
+            store=eng.staging_root(m);folder.rename(store);folder.mkdir()
+            before={p.name:p.read_bytes() for p in store.glob('*.delta')}
+            eng.run();eng.run(True)
+            self.assertEqual({p.name:p.read_bytes() for p in store.glob('*.delta')},before)
+            self.assertEqual(list(folder.iterdir()),[])
+        self.fixture(run_park)
+        def run_multi_repair(m,arr,acf):
+            from layout import layout
+            row=m['files'][0];plan=pf.load(row);path=eng.root/row['name']
+            blocks,byindex,order,save=layout(plan,False)
+            protectset=set(save)
+            idxs=[i for i in order if byindex[i]<0 or i in protectset][:2]
+            self.assertEqual(len(idxs),2)
+            offs=[blocks[i][0] for i in idxs]
+            orig=eng.check_build
+            def flip_two(p,rec):
+                if p==path and rec['sha']==plan['target']['sha']:
+                    with path.open('r+b') as f:
+                        for off in offs:
+                            f.seek(off);b=f.read(1);f.seek(off);f.write(bytes([b[0]^1]))
+                return orig(p,rec)
+            with patch.object(eng,'check_build',side_effect=flip_two),self.assertRaisesRegex(RuntimeError,'readback'):
+                eng.run()
+            prog=eng.vault/'write'/row['filename']
+            real_cp=events.checkpoint
+            seen=[]
+            def pause_before_second():
+                real_cp()
+                log=eng.state(prog,{})
+                if log.get('repair_plan') and 'repairing_block' not in log:
+                    seen.append(1)
+                    if len(seen)==2:raise events.Paused('simulated pause between blocks')
+            with patch.object(events,'checkpoint',side_effect=pause_before_second),self.assertRaises(events.Paused):
+                eng.run()
+            snap=path.read_bytes()
+            with path.open('r+b') as f:
+                f.seek(offs[1]+1);b=f.read(1);f.seek(offs[1]+1);f.write(bytes([b[0]^1]))
+            edited=path.read_bytes()
+            with self.assertRaisesRegex(RuntimeError,'外部修改'):
+                eng.run()
+            self.assertEqual(path.read_bytes(),edited)
+            path.write_bytes(snap)
+            eng.run()
+            self.assertTrue((eng.vault/'write'/'complete.json').is_file())
+            for name,(_,after) in arr.items():
+                self.assertEqual((eng.root/name).read_bytes(),b''.join(after))
+            eng.run(True)
+            self.assertEqual(eng.acf.read_bytes(),acf)
+        self.fixture(run_multi_repair)
+
+    def test_inflight_repair_edit_preserved_and_peer_missing_shows_peer(self):
+        import bridge as ui
+        def run_inflight(edit):
+            def run(m,arr,acf):
+                row=m['files'][0];plan=pf.load(row);path=eng.root/row['name']
+                ix=next(i for i,src,_ in plan['forward'] if src<0)
+                off=plan['target']['chunks'][ix][0]
+                orig=eng.check_build
+                def flip(p,rec):
+                    if p==path and rec['sha']==plan['target']['sha']:
+                        with path.open('r+b') as f:
+                            f.seek(off);b=f.read(1);f.seek(off);f.write(bytes([b[0]^1]))
+                    return orig(p,rec)
+                with patch.object(eng,'check_build',side_effect=flip),self.assertRaisesRegex(RuntimeError,'readback'):
+                    eng.run()
+                real_sf=eng.statefile
+                def cut(p,data):
+                    real_sf(p,data)
+                    if isinstance(data,dict) and data.get('repairing_block') is not None:
+                        raise InterruptedError('stop after intent')
+                with patch.object(eng,'statefile',cut),self.assertRaises(InterruptedError):
+                    eng.run()
+                if edit:
+                    with path.open('r+b') as f:f.seek(off+16);f.write(b'USEREDIT')
+                    snap=path.read_bytes()
+                    with self.assertRaisesRegex(RuntimeError,'无法确认|外部修改'):
+                        eng.run()
+                    self.assertEqual(path.read_bytes(),snap)
+                    self.assertEqual(eng.acf.read_bytes(),acf)
+                else:
+                    eng.run()
+                    self.assertTrue((eng.vault/'write'/'complete.json').is_file())
+            self.fixture(run)
+        run_inflight(True)
+        run_inflight(False)
+        def run_peer_missing(m,arr,acf):
+            marker=eng.vault/'write'/'transaction.json'
+            marker.parent.mkdir(parents=True,exist_ok=True)
+            eng.statefile(marker,{'index':eng.index_hash,'files':{},'active':None})
+            base_dir=self.path/'UniversalPreview';base_dir.mkdir(parents=True)
+            peer_backups=self.path/'PeerBackups'
+            rec=peer_backups/'Patch-111-222'/'recovery';rec.mkdir(parents=True)
+            (rec/'index.json').write_bytes(b'{}')
+            eng.statefile(self.path/'active.json',{'job':'111-222','backups':str(peer_backups)})
+            moved=rec.rename(rec.parent/'offline')
+            with (patch.object(ui.cfg,'base',base_dir),
+                  patch.object(ui,'sources',return_value=('fixture',[])),
+                  patch.object(ui,'proc',return_value=False)):
+                st=ui.status()
+                self.assertEqual(st['mode'],'peer')
+                self.assertEqual(st['peerPhase'],'missing')
+                with self.assertRaisesRegex(RuntimeError,'备份盘'):
+                    ui.execute('continue','111-222')
+                moved.rename(rec)
+                self.assertEqual(ui.status()['mode'],'resume')
+        self.fixture(run_peer_missing)
+
 
 if __name__=='__main__':unittest.main(verbosity=2)

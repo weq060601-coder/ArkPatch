@@ -15,7 +15,7 @@ using Map=System.Collections.Generic.Dictionary<string,object>;
 using IOPath=System.IO.Path;
 using ShapePath=System.Windows.Shapes.Path;
 
-[assembly: System.Reflection.AssemblyVersion("3.0.0.8")]
+[assembly: System.Reflection.AssemblyVersion("3.0.0.9")]
 internal sealed class ArkLocal {
     static readonly string Folder=AppDomain.CurrentDomain.BaseDirectory;
     static readonly string Work=IOPath.Combine(Folder,"v2");
@@ -38,15 +38,15 @@ internal sealed class ArkLocal {
     string request, mode="", job="", phase="", approval="", cacheBuild="";
     Map record;
     readonly System.Windows.Threading.DispatcherTimer refresh=new System.Windows.Threading.DispatcherTimer{Interval=TimeSpan.FromSeconds(15)};
-    string diagnostic="ArkPatch v3.0.0-preview.8\r\nmode=initializing";
+    string diagnostic="ArkPatch v3.0.0-preview.9\r\nmode=initializing";
     static string DiagnosticText(Map v){
-        var lines=new StringBuilder("ArkPatch v3.0.0-preview.8\r\n");
+        var lines=new StringBuilder("ArkPatch v3.0.0-preview.9\r\n");
         foreach(string key in new[]{"appid","mode","rollback","cacheKind","cacheCount","cacheError","steam","build","target","latest","flags","result","touched","download","downloaded","stageBytes","staged","stagingSize","stagingState","depotState","installedCount","differentCount","unknownCount","beta","branch","pathIssue","pathRole","manifestIssue","depot","failureCode","failureOffset"}){
             string value=S(v,key);
             if(Regex.IsMatch(value,@"\A[a-zA-Z0-9_-]{1,24}\z"))lines.AppendLine(key+"="+value);
         }
         string file=S(v,"failureFile");
-        if(Regex.IsMatch(file,@"\A[A-Za-z0-9_-][A-Za-z0-9_. -]{0,126}\.[a-zA-Z0-9]{1,10}\z"))
+        if(Regex.IsMatch(file,@"\A[\p{L}\p{N}_-][\p{L}\p{N}_. -]{0,126}\z") && !file.Contains(".."))
             lines.AppendLine("failureFile="+file);
         return lines.ToString();
     }
@@ -69,7 +69,7 @@ internal sealed class ArkLocal {
         appId=item==null?"":(string)item.Tag;
         gameTitle=item==null?"":(string)item.DataContext;
         approval=job=mode=cacheBuild=backupPath="";record=null;
-        diagnostic="ArkPatch v3.0.0-preview.8\r\nmode=initializing";
+        diagnostic="ArkPatch v3.0.0-preview.9\r\nmode=initializing";
         Label("Sub",item==null?"STEAM   /   游戏库":gameTitle+"    ·    App ID  "+appId);
         foreach(var key in new[]{"Installed","Target","Latest","Before","After","Network","Blocks","Files","Date"})Label(key,"—");
         Label("Badge","暂无记录"); Label("Save","尚未读取此游戏的更新记录");
@@ -251,6 +251,7 @@ internal sealed class ArkLocal {
             info="Steam 预计下载 "+Size(N(v,"download"))+"  ·  暂存量 "+Size(N(v,"stageBytes"));
         }
         if(mode=="path" || mode=="branch")info="可导出脱敏诊断，请保留已有恢复材料";
+        if(mode=="peer")info="请保持 Steam 和游戏关闭，用原版本完成恢复";
         if(mode=="repair")info=(canRepair?"先扫描差异，确认后按块修复并继续更新":"已保留补丁缓存  ·  复查只读取该文件，可导出诊断");
         Label("Note",mode=="resume"?"写入尚未完成，请保持 Steam 关闭":info);
         Meter(false);
@@ -258,7 +259,7 @@ internal sealed class ArkLocal {
     }
     void Progress(Map v){
         phase=S(v,"stage");
-        allowPause=!stopping && (S(v,"canPause")=="True" || phase=="原地写入");
+        allowPause=!stopping && S(v,"canPause")=="True";
         Label("Title",phase);Icon("busy");
         Label("Detail",S(v,"detail"));
         double total=N(v,"total"),done=N(v,"done"),speed=N(v,"speed");
@@ -269,7 +270,7 @@ internal sealed class ArkLocal {
         ActionButton(stopping?"等待暂停…":allowPause?"安全暂停":"处理中…",allowPause);
         if(!stopping){
             bool writing=phase=="原地修复旧版" || phase=="原地写入" || phase=="整文件回读" || phase=="准备写入" || phase=="写入前复核" || phase=="写入新增文件";
-            Label("Note",phase=="退出 Steam"?"请在 Steam 中确认退出，可安全暂停":phase=="复查问题文件"?"仅检查该文件，不会下载或写入游戏":writing?"请勿启动 Steam，也不要关机":"请勿同时在 Steam 里启动游戏或更新");
+            Label("Note",phase=="退出 Steam"?"请在 Steam 中确认退出，可安全暂停":phase=="复查问题文件"?"仅检查该文件，不会下载或写入游戏":phase=="原地写入"?"请勿启动 Steam 或强行关机，可点安全暂停":writing?"请勿启动 Steam，也不要关机":"请勿同时在 Steam 里启动游戏或更新");
         }
         if(phase=="退出 Steam"){
             Label("Steam","等待 Steam 退出");UI<Ellipse>("Dot").Fill=Paint("#E29C38");
@@ -400,7 +401,7 @@ internal sealed class ArkLocal {
             }
         }catch(Exception ex){
             Log(ex.ToString());
-            diagnostic="ArkPatch v3.0.0-preview.8\r\nmode=error\r\n";
+            if(!diagnostic.Contains("lastError=1"))diagnostic+="lastError=1\r\n";
             mode="error";rollingBack=false;Meter(false);Icon(mode);Label("Title","暂时无法确认状态");
             Label("Detail",ex.Message);Label("Note","请保留恢复材料，查看运行日志");
             ActionButton("重新检查",true);
@@ -449,6 +450,8 @@ internal sealed class ArkLocal {
                 string sample=DiagnosticText(new Map{{"mode","mismatch"},{"target","222"},{"backupPath","PRIVATE"},{"steam","C:/PRIVATE"},{"latest","123\nPRIVATE"}});
                 string failed=DiagnosticText(new Map{{"failureFile","pakchunk0-Windows.ucas"},{"failureCode","hash"},{"failureOffset",0}});
                 if(!failed.Contains("failureFile=pakchunk0-Windows.ucas") || !failed.Contains("failureOffset=0") ||
+                    !DiagnosticText(new Map{{"failureFile","中文文件"}}).Contains("failureFile=中文文件") ||
+                    DiagnosticText(new Map{{"failureFile",@"..\PRIVATE"}}).Contains("PRIVATE") ||
                     DiagnosticText(new Map{{"failureFile",@"C:\PRIVATE\file.ucas"}}).Contains("PRIVATE"))return 10;
                 if(sample.Contains("PRIVATE") || !sample.Contains("target=222") || !sample.Contains("mode=mismatch"))return 4;
                 string queue=DiagnosticText(new Map{{"mode","same"},{"depotState","matched"},{"stagingState","empty"},{"stageBytes",250000000000L},{"downloaded",0},{"secret","PRIVATE"}});

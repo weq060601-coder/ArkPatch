@@ -1,6 +1,6 @@
 # ArkPatch · Steam 通用原地更新器
 
-**独立测试分支 test/universal-updater · v3.0.0-preview.8**
+**独立测试分支 test/universal-updater · v3.0.0-preview.9**
 
 从 Steam 游戏库选择已安装游戏，计算差量，复用现有文件内的旧数据块，通过本机 Steam 下载缺少的块。确认后执行原地更新，回读校验完成后才提交该游戏的安装记录。
 
@@ -8,7 +8,14 @@
 
 ![通用更新器界面，红色沙漠示例使用合成数据](v2/src/preview.png)
 
-[下载通用版 Windows x64 便携包](https://github.com/weq060601-coder/ArkPatch/releases/download/v3.0.0-preview.5/ArkPatch-v3.0.0-preview.5-win-x64.zip) · [预发布说明及校验文件](https://github.com/weq060601-coder/ArkPatch/releases/tag/v3.0.0-preview.5)
+[下载通用版 Windows x64 便携包](https://github.com/weq060601-coder/ArkPatch/releases/download/v3.0.0-preview.9/ArkPatch-v3.0.0-preview.9-win-x64.zip) · [预发布说明及校验文件](https://github.com/weq060601-coder/ArkPatch/releases/tag/v3.0.0-preview.9)
+
+## v3.0.0-preview.9 中断恢复与文件保护
+
+- 同一 Windows 用户下，方舟版和通用版会互相检查未完成的写入和回滚。另一版的备份盘断开时会提示先恢复连接。
+- 写入后的整文件校验失败时，继续任务会尝试用可信数据修复本次写坏的块，再校验整个文件。无法确认来源或修复期间出现额外改动时停止，保留恢复材料。
+- 修复 Steam 临时文件重名导致提交失败的问题。回滚按本次记录恢复临时文件，避免取走旧任务的数据。
+- 遇到旧文件和新版目录同名等不支持的布局，会在写入前停止。改进 Steam 暂存识别、下载重试和跨盘空间估算。
 
 ## v3.0.0-preview.8 准备中断与下载重试
 

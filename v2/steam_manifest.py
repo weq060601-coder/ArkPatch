@@ -9,6 +9,24 @@ def require_public(text):
     check(branch_state(text) in ('default','empty','public'),
           '无法确认公开分支，请检查 Steam 游戏属性中的测试版设置。')
 
+ACTIVE_STEAM_FLAGS = (
+    64 |        # AppRunning
+    256 |       # UpdateRunning
+    2048 |      # Uninstalling
+    4096 |      # BackupRunning
+    65536 |     # Reconfiguring
+    131072 |    # Validating
+    262144 |    # AddingFiles
+    524288 |    # Preallocating
+    1048576 |   # Downloading
+    2097152 |   # Staging
+    4194304 |   # Committing
+    8388608     # UpdateStopping
+)
+
+def idle_update_flags(flags):
+    return isinstance(flags, str) and flags.isdigit() and (int(flags) & 2 == 2) and not (int(flags) & ACTIVE_STEAM_FLAGS)
+
 def acf_fields(raw):
     # Compare the actual AppState tree, including unknown fields. Do not
     # strip matching words out of paths, nested config or duplicate keys.
@@ -118,36 +136,54 @@ def compare(a,b,depot):
             check(f.stat().st_size==old['size'],'Local size is different: '+name)
         yield plan
 def parts():
-    a=acf.read_text(encoding='utf-8-sig')
-    field=lambda x:re.search(r'"'+x+r'"\s+"(\d+)"',a)[1]
-    check(field('appid')==APP_ID and field('BytesDownloaded')=='0' and field('BytesStaged')=='0','Steam has staged data or app changed')
-    check(field('TargetBuildID') not in ['0',field('buildid')] and int(field('StateFlags'))&2,'No pending patch')
-    check(int(field('StateFlags')) & 512,'请先在 Steam 下载页暂停本游戏的更新。')
-    check(not re.search(r'"(?:StagedDepots|MountedDepots)"\s*\{\s*"',a),'Steam 已有待处理内容包，请交由 Steam 更新。')
-    shared=re.search(r'"SharedDepots"\s*\{([^{}]*)\}',a)
-    if shared:
-        check(not re.sub(r'"[0-9]+"\s+"228980"','',shared[1]).strip(),'此游戏依赖其他游戏共享的内容包，暂不支持。')
-    installed=re.findall(r'"InstalledDepots"\s*\{((?:[^{}]|\{[^{}]*\})*)\}',a)
-    check(len(installed)==1,'unexpected depot set')
-    dep_pattern=r'"([1-9][0-9]*)"\s*\{\s*"manifest"\s*"([1-9][0-9]*)"\s*"size"\s*"([0-9]+)"[^{}]*\}'
-    deps=re.findall(dep_pattern,installed[0])
-    check(not re.sub(dep_pattern,'',installed[0]).strip(),'unexpected depot set')
-    check(deps and len({d[0] for d in deps})==len(deps) and sum(int(d[2]) for d in deps)==int(field('SizeOnDisk')),'unexpected depot set')
+    raw=acf.read_bytes()
+    a=raw.decode('utf-8-sig')
+    tree=acf_fields(raw)
+    fields=tree['appstate']
+    check(fields.get('appid')==APP_ID and fields.get('bytesdownloaded')=='0' and fields.get('bytesstaged')=='0'
+          and fields.get('stagingsize','0')=='0',
+          'Steam has staged data or app changed')
+    build=fields.get('buildid','')
+    target=fields.get('targetbuildid','')
+    flags=fields.get('stateflags','')
+    disk=fields.get('sizeondisk','')
+    if isinstance(flags,str) and flags.isdigit() and (int(flags)&ACTIVE_STEAM_FLAGS):
+        check(False,'Steam has staged data or active operation')
+    check(isinstance(build,str) and build.isdigit() and isinstance(target,str) and target.isdigit()
+          and target not in ['0',build] and idle_update_flags(flags),'No pending patch')
+    check(int(flags) & 512,'请先在 Steam 下载页暂停本游戏的更新。')
+    check(not fields.get('stageddepots') and not fields.get('mounteddepots')
+          and not tree.get('stageddepots') and not tree.get('mounteddepots'),
+          'Steam 已有待处理内容包，请交由 Steam 更新。')
+    for container in (fields,tree):
+        shared=container.get('shareddepots')
+        if shared is not None:
+            check(isinstance(shared,dict) and all(k.isdigit() and v=='228980' for k,v in shared.items()),
+                  '此游戏依赖其他游戏共享的内容包，暂不支持。')
+    rows=fields.get('installeddepots')
+    check(isinstance(rows,dict) and rows and isinstance(disk,str) and disk.isdigit(),'unexpected depot set')
+    deps=[]
+    for k,row in rows.items():
+        check(k.isdigit() and k!='0' and isinstance(row,dict),'unexpected depot set')
+        old=row.get('manifest','')
+        sz=row.get('size','')
+        check(isinstance(old,str) and old.isdigit() and old!='0' and isinstance(sz,str) and sz.isdigit(),'unexpected depot set')
+        deps.append((k,old,sz,row.get('dlcappid')))
+    check(sum(int(d[2]) for d in deps)==int(disk),'unexpected depot set')
     from version_index import versions
-    build,gids=versions()
+    public_build,gids=versions()
     require_public(a)
-    check(field('TargetBuildID')==build,'Steam 目标与公开版本不一致')
+    check(target==public_build,'Steam 目标与公开版本不一致')
     depots=[];stage=acf.parent/'downloading'
-    for k,old,sz in deps:
+    for k,old,sz,dlc in deps:
         hits=list(stage.glob('depot_'+k+'_'+old+'_*.delta'))
         d=int(k)
         new=gids.get(d)
         if new is None:
-            dlc=re.search(r'"'+k+r'"\s*\{[^}]*"dlcappid"\s*"(\d+)"',a)
-            check(dlc is not None,'内容包没有对应的 DLC')
-            new=versions(int(dlc[1]))[1].get(d)
+            check(isinstance(dlc,str) and dlc.isdigit(),'内容包没有对应的 DLC')
+            new=versions(int(dlc))[1].get(d)
         check(new and new.isdigit(),'Steam 缺少当前内容清单')
         if hits:check(len(hits)==1 and hits[0].stem.split('_')[-1]==new,'Steam 增量文件与公开版本不一致')
         depots.append(dict(depot=d,oldId=old,newId=new,oldSize=int(sz)))
     check(not list((stage/APP_ID).glob('**/*')),'Data in Steam staging, do not continue')
-    return dict(appid=APP_ID,game=str(root),build=field('buildid'),target=field('TargetBuildID'),depots=depots,files=[])
+    return dict(appid=APP_ID,game=str(root),build=build,target=target,depots=depots,files=[])

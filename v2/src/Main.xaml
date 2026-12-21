@@ -39,7 +39,7 @@
       <Path Stroke="#73AFC6" StrokeThickness="2.6" StrokeLineJoin="Round" Data="M6,24 L18,30.5 30,24"/>
      </Canvas></Viewbox>
      <TextBlock Text="ArkPatch · 通用更新器" FontWeight="Bold" FontSize="19" Margin="12,0,10,0" VerticalAlignment="Center"/>
-     <Border VerticalAlignment="Center" Background="#E8F1F2" CornerRadius="5" Padding="7,3"><TextBlock Text="v3 预览 8" Foreground="#456871" FontFamily="Segoe UI Semibold" FontSize="12"/></Border>
+     <Border VerticalAlignment="Center" Background="#E8F1F2" CornerRadius="5" Padding="7,3"><TextBlock Text="v3 预览 9" Foreground="#456871" FontFamily="Segoe UI Semibold" FontSize="12"/></Border>
     </StackPanel>
     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
      <ComboBox x:Name="Games" Width="208" Height="32" Margin="0,0,5,0" FontSize="13" VerticalContentAlignment="Center" Padding="8,3" ToolTip="选择已安装的 Steam 游戏" IsTextSearchEnabled="True" MaxDropDownHeight="330"/>

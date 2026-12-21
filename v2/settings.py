@@ -211,17 +211,52 @@ def find_game(client, *, diagnose=False):
     return paths[0]
 
 
+def inspect_active_file(active_file, edition, app):
+    if not os.path.lexists(active_file):
+        return None
+    try:
+        if active_file.is_symlink() or active_file.resolve(strict=True) != active_file or active_file.stat().st_nlink != 1:
+            return dict(edition=edition, app=app, job='', phase='invalid', backups='')
+        info = json.loads(active_file.read_bytes())
+    except (OSError, ValueError):
+        return dict(edition=edition, app=app, job='', phase='invalid', backups='')
+    if (not isinstance(info, dict) or not isinstance(info.get('job'), str)
+            or not re.fullmatch(r'[0-9]+-[0-9]+(?:-r[1-9][0-9]{0,5})?', info['job'])
+            or not isinstance(info.get('backups'), str) or not info['backups']):
+        return dict(edition=edition, app=app, job='', phase='invalid', backups='')
+    recovery = Path(info['backups']) / ('Patch-' + info['job']) / 'recovery'
+    undo = recovery / 'undo'
+    write = recovery / 'write'
+    try:
+        if (undo / 'transaction.json').exists() and not (undo / 'complete.json').exists():
+            return dict(edition=edition, app=app, job=info['job'], phase='undo', backups=info['backups'])
+        if (write / 'transaction.json').exists() and not (write / 'complete.json').exists():
+            return dict(edition=edition, app=app, job=info['job'], phase='write', backups=info['backups'])
+        if not (recovery / 'index.json').is_file():
+            return dict(edition=edition, app=app, job=info['job'], phase='missing', backups=info['backups'])
+    except OSError:
+        return dict(edition=edition, app=app, job=info['job'], phase='missing', backups=info['backups'])
+    return None
+
+
+def peer_interrupted():
+    if base.name != 'UniversalPreview':
+        return None
+    return inspect_active_file(base.parent / 'active.json', 'ark', ARK)
+
+
 def interrupted():
     # A paused write must finish before Steam can run for another title.
-    for file in base.glob('[0-9]*/active.json'):
+    for file in sorted(base.glob('[0-9]*/active.json')):
         app=file.parent.name
         if not app.isdecimal():continue
-        info=json.loads(file.read_bytes())
-        if not re.fullmatch('[0-9]+-[0-9]+(?:-r[1-9][0-9]{0,5})?',info['job']):raise RuntimeError('任务记录异常')
-        folder=Path(info['backups'])/('Patch-'+info['job'])/'recovery'/'write'
-        if not (folder.parent/'index.json').is_file():raise RuntimeError('请检查恢复目录，App ID '+app)
-        for phase in (folder.parent/'undo',folder):
-            if (phase/'transaction.json').exists() and not (phase/'complete.json').exists():return app
+        found=inspect_active_file(file, 'universal', app)
+        if found:
+            if found['phase']=='invalid':raise RuntimeError('任务记录异常')
+            if found['phase']=='missing':raise RuntimeError('请检查恢复目录，App ID '+app)
+            return app
+    peer=peer_interrupted()
+    if peer:return peer['app']
     return ''
 
 
