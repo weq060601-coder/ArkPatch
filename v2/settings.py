@@ -124,6 +124,52 @@ def validate_paths():
         raise PathIssue('record', 'unavailable') from exc
 
 
+def inspect_active_file(active_file, edition, app):
+    if not os.path.lexists(active_file):
+        return None
+    try:
+        if active_file.is_symlink() or active_file.resolve(strict=True) != active_file or active_file.stat().st_nlink != 1:
+            return dict(edition=edition, app=app, job='', phase='invalid', backups='')
+        info = json.loads(active_file.read_bytes())
+    except (OSError, ValueError):
+        return dict(edition=edition, app=app, job='', phase='invalid', backups='')
+    if (not isinstance(info, dict) or not isinstance(info.get('job'), str)
+            or not re.fullmatch(r'[0-9]+-[0-9]+(?:-r[1-9][0-9]{0,5})?', info['job'])
+            or not isinstance(info.get('backups'), str) or not info['backups']):
+        return dict(edition=edition, app=app, job='', phase='invalid', backups='')
+    recovery = Path(info['backups']) / ('Patch-' + info['job']) / 'recovery'
+    undo = recovery / 'undo'
+    write = recovery / 'write'
+    try:
+        if (undo / 'transaction.json').exists() and not (undo / 'complete.json').exists():
+            return dict(edition=edition, app=app, job=info['job'], phase='undo', backups=info['backups'])
+        if (write / 'transaction.json').exists() and not (write / 'complete.json').exists():
+            return dict(edition=edition, app=app, job=info['job'], phase='write', backups=info['backups'])
+        if not (recovery / 'index.json').is_file():
+            return dict(edition=edition, app=app, job=info['job'], phase='missing', backups=info['backups'])
+    except OSError:
+        return dict(edition=edition, app=app, job=info['job'], phase='missing', backups=info['backups'])
+    return None
+
+
+def peer_interrupted():
+    peer_root = home / 'UniversalPreview'
+    try:
+        if (not os.path.lexists(peer_root) or peer_root.is_symlink()
+                or peer_root.is_junction() or not peer_root.is_dir()):
+            return None
+        for file in sorted(peer_root.glob('[0-9]*/active.json')):
+            app = file.parent.name
+            if not app.isdecimal():
+                continue
+            found = inspect_active_file(file, 'universal', app)
+            if found:
+                return found
+    except OSError:
+        return dict(edition='universal', app='', job='', phase='invalid', backups='')
+    return None
+
+
 def configured():
     if not os.path.lexists(settings):
         return home / "no-project", backups / "no-project", ""

@@ -11,9 +11,17 @@ A Windows utility for applying eligible **ARK: Survival Ascended** updates in pl
 
 ## 下载已发布的便携版
 
-[下载 ArkPatch v2.1.5 Windows x64 便携版](https://github.com/weq060601-coder/ArkPatch/releases/download/v2.1.5/ArkPatch-v2.1.5-win-x64.zip) · [发布说明与 SHA-256 校验文件](https://github.com/weq060601-coder/ArkPatch/releases/tag/v2.1.5)
+[下载 ArkPatch v2.1.9 Windows x64 便携版](https://github.com/weq060601-coder/ArkPatch/releases/download/v2.1.9/ArkPatch-v2.1.9-win-x64.zip) · [发布说明与 SHA-256 校验文件](https://github.com/weq060601-coder/ArkPatch/releases/tag/v2.1.9)
 
 将整个 ZIP 解压到本地目录，双击 **ArkPatch.exe**。请保留同目录的 `runtime` 和 `v2` 文件夹。便携版内置 Python 3.13，使用 Windows 的 .NET Framework 4.8。GitHub 自动提供的 Source code 压缩包仅包含源码。
+
+## v2.1.9 中断恢复与文件保护
+
+- 同一 Windows 用户下，方舟版和通用版会互相检查未完成的写入和回滚。另一版的备份盘断开时会提示先恢复连接。
+- 写入后的整文件校验失败时，继续任务会尝试用可信数据修复本次写坏的块，再校验整个文件。无法确认来源或修复期间出现额外改动时停止，保留恢复材料。
+- 修复 Steam 临时文件重名导致提交失败的问题。回滚按本次记录恢复临时文件，避免取走旧任务的数据。
+- 遇到旧文件和新版目录同名等不支持的布局，会在写入前停止。改进 Steam 暂存识别、下载重试和跨盘空间估算。
+- 重试前核对已备份的存档，复用仍然有效的文件。缺失的备份会重新计入空间需求。
 
 ## v2.1.8 准备中断与下载重试
 

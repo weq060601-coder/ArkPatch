@@ -105,9 +105,9 @@ class VersionIndexTests(unittest.TestCase):
     def test_status_after_steam_sync(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp).resolve();acf=root/'appmanifest_2399830.acf'
-            base='''"appid" "2399830" "StateFlags" "550" "buildid" "111" "TargetBuildID" "222"
+            base='''"AppState" { "appid" "2399830" "StateFlags" "550" "buildid" "111" "TargetBuildID" "222"
             "BytesDownloaded" "0" "BytesStaged" "0" "SizeOnDisk" "80"
-            "InstalledDepots" { "2399831" { "manifest" "101" "size" "80" } }'''
+            "InstalledDepots" { "2399831" { "manifest" "101" "size" "80" } } }'''
             acf.write_text(base)
             with (patch.object(vi,'steam',root), patch.object(sm,'acf',acf),
                   patch.multiple(ui.cfg,steam=root,acf=acf,settings=root/'active.json',root=root,home=root,backups=root),

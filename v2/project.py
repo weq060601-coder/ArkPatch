@@ -3,32 +3,107 @@ import os,sys,time,json,re,hashlib,shutil
 from pathlib import Path
 from settings import home,backups,settings,acf,root
 from steam_manifest import parts,read_manifest,compare
+import steam_blocks
 from steam_blocks import steam,valid,same_volume
-from preflight import check,unique,safe_block
+from preflight import check,unique,safe_block,check_path_hierarchy
 from offline_engine import durable,statefile,saved,state,digest
 from layout import layout
 import events
-def snap_saves(directory):
+def hashfile(path):
+    with path.open('rb') as h:return hashlib.file_digest(h,'sha256').hexdigest()
+def current_save_files():
     base=root/'ShooterGame'/'Saved'
-    directory.mkdir(parents=True,exist_ok=True)
-    hashes={}
+    result={}
     for sub in ('Config','SavedArksLocal','SaveGames','LocalProfiles'):
         for file in (base/sub).rglob('*'):
             if not file.is_file():continue
             check(file.resolve()==file and not file.is_symlink(),'Linked save file')
-            rel=file.relative_to(root)
-            dest=directory/rel;dest.parent.mkdir(parents=True,exist_ok=True)
-            check(dest.resolve()==dest and not dest.exists(),'存档备份路径重复或包含链接')
-            events.progress('备份存档',file.name)
-            shutil.copyfile(file,dest)
-            def hashfile(path):
-                with path.open('rb') as h:return hashlib.file_digest(h,'sha256').hexdigest()
-            hashes[str(rel)]=hashfile(file)
-            check(hashfile(dest)==hashes[str(rel)],'Save backup verification failed')
+            result[str(file.relative_to(root))]=file
+    return result
+def has_matching_saves(parent):
+    try:
+        candidates=list(parent.glob('saves-*/saves-sha256.json'))
+        if not candidates:return False
+        manifest=max(candidates,key=lambda f:f.stat().st_mtime)
+        folder=manifest.parent
+        if folder.is_symlink() or folder.is_junction() or folder.resolve()!=folder:return False
+        if manifest.is_symlink() or manifest.resolve()!=manifest or manifest.stat().st_nlink!=1:return False
+        recorded=state(manifest,{})
+        if not isinstance(recorded,dict):return False
+        live=current_save_files()
+        if set(recorded)!=set(live):return False
+        for rel,src in live.items():
+            dest=folder/rel
+            if not dest.is_file() or dest.is_symlink() or dest.resolve()!=dest or dest.stat().st_nlink!=1:return False
+            expected=recorded[rel]
+            if not isinstance(expected,str) or hashfile(src)!=expected or hashfile(dest)!=expected:return False
+        return True
+    except (OSError,ValueError,RuntimeError):
+        return False
+def resumable_save_dir(parent):
+    try:
+        candidates=[f for f in parent.glob('saves-*/saves-partial.json') if not (f.parent/'saves-sha256.json').exists()]
+        if not candidates:return None,{}
+        manifest=max(candidates,key=lambda f:f.stat().st_mtime)
+        folder=manifest.parent
+        if folder.is_symlink() or folder.is_junction() or folder.resolve()!=folder:return None,{}
+        if manifest.is_symlink() or manifest.resolve()!=manifest or manifest.stat().st_nlink!=1:return None,{}
+        recorded=state(manifest,{})
+        if not isinstance(recorded,dict):return None,{}
+        live=current_save_files()
+        verified={}
+        for existing in folder.rglob('*'):
+            if not existing.is_file() or existing==manifest:continue
+            if existing.is_symlink() or existing.resolve()!=existing or existing.stat().st_nlink!=1:return None,{}
+            rel=str(existing.relative_to(folder))
+            if rel not in recorded or rel not in live:return None,{}
+            expected=recorded[rel]
+            if not isinstance(expected,str) or hashfile(existing)!=expected or hashfile(live[rel])!=expected:return None,{}
+            verified[rel]=expected
+        if not verified:return None,{}
+        return folder,verified
+    except (OSError,ValueError,RuntimeError):
+        return None,{}
+def snap_saves(directory,*,max_copy=None):
+    directory.mkdir(parents=True,exist_ok=True)
+    check(directory.resolve()==directory and not directory.is_symlink() and not directory.is_junction(),'存档备份路径重复或包含链接')
+    partial=directory/'saves-partial.json'
+    recorded={}
+    if partial.is_file():
+        check(not partial.is_symlink() and partial.resolve()==partial and partial.stat().st_nlink==1,'存档备份路径重复或包含链接')
+        data=state(partial,{})
+        if isinstance(data,dict):recorded=data
+    live=current_save_files()
+    reused={}
+    to_copy=[]
+    for rel,file in live.items():
+        dest=directory/rel
+        check(dest.resolve()==dest,'存档备份路径重复或包含链接')
+        if rel in recorded and dest.is_file() and not dest.is_symlink() and dest.stat().st_nlink==1:
+            expected=recorded[rel]
+            if isinstance(expected,str) and hashfile(file)==expected and hashfile(dest)==expected:
+                reused[rel]=expected
+                continue
+        to_copy.append((rel,file))
+    copy_bytes=sum(file.stat().st_size for _,file in to_copy)
+    check(shutil.disk_usage(directory.anchor).free>copy_bytes+3*2**30,f'{directory.anchor.upper()} 没有足够的临时空间和安全余量。')
+    check(max_copy is None or copy_bytes<=max_copy,'存档已变化，请重新计算并确认。')
+    hashes=dict(reused)
+    for rel,file in to_copy:
+        dest=directory/rel;dest.parent.mkdir(parents=True,exist_ok=True)
+        check(dest.resolve()==dest and not dest.exists(),'存档备份路径重复或包含链接')
+        events.progress('备份存档',file.name)
+        shutil.copyfile(file,dest)
+        hashes[rel]=hashfile(file)
+        check(hashfile(dest)==hashes[rel],'Save backup verification failed')
+        statefile(partial,hashes)
     statefile(directory/'saves-sha256.json',hashes)
+    if partial.is_file():partial.unlink()
     print('已备份并校验存档和配置',len(hashes),'个文件。')
 def generate(meta):
     owners={}
+    loaded=[]
+    all_paths=[]
     for j,d in enumerate(meta['depots']):
         events.progress('比对清单',f"内容包 {d['depot']}   ·   {j+1} / {len(meta['depots'])}",j,len(meta['depots']),force=True)
         dep=d['depot']
@@ -41,6 +116,10 @@ def generate(meta):
             changed=old.get(name)!=new.get(name)
             check(key not in owners or not (changed or owners[key]),'多个内容包或文件指向同一路径 '+name)
             owners[key]=changed
+            all_paths.append(name)
+        loaded.append((dep,old,new))
+    check_path_hierarchy(all_paths)
+    for dep,old,new in loaded:
         yield from compare(old,new,dep)
 def jobid(meta):
     return meta['build']+'-'+meta['target']
@@ -122,8 +201,8 @@ def preview(meta):
     choose_cycle(meta)
     added={};removed={};extra=total=protect=0;seen=set()
     created=deleted=0
-    savebytes=sum(item.stat().st_size for sub in ('Config','SavedArksLocal','SaveGames','LocalProfiles')
-        for item in (root/'ShooterGame'/'Saved'/sub).rglob('*') if item.is_file())
+    live=current_save_files()
+    savebytes=sum(f.stat().st_size for f in live.values())
     work,v=open_project(meta)
     for p in generate(meta):
         check(p['name'].lower() not in seen,'Duplicate target')
@@ -151,15 +230,24 @@ def preview(meta):
             f=where/f'old-{dep}'/(h+'.bin') if is_old else where/f'{dep}-{h}.bin'
             if not f.is_file() or f.stat().st_size!=size:amount+=size
         return amount
+    needed_saves=savebytes
+    if (v/'preparing.json').is_file():
+        if has_matching_saves(v.parent):
+            needed_saves=0
+        else:
+            partial_dir,verified=resumable_save_dir(v.parent)
+            if partial_dir is not None:
+                needed_saves=sum(f.stat().st_size for rel,f in live.items() if rel not in verified)
     c=pending(work/'patch-cache',added)
-    g=pending(v,removed,True)+protect+savebytes
-    steam_space=0 if same_volume(steam,work) else c
+    g=pending(v,removed,True)+protect+needed_saves
+    staging=steam_blocks.out
+    steam_space=0 if same_volume(staging,work) else c
     sizes={'cache':c,'backup':g,'game':extra,'steam':steam_space}
-    needs=required_volumes([(work,c,2),(v,g,3),(root,extra,2),(steam,steam_space,2)])
+    needs=required_volumes([(work,c,2),(v,g,3),(root,extra,2),(staging,steam_space,2)])
     for volume,(need,margin) in needs.items():
         check(shutil.disk_usage(volume).free>need+margin*2**30,f'{volume} 没有足够的临时空间和安全余量。')
-    return dict(files=len(seen),created=created,deleted=deleted,modified=len(seen)-created-deleted,blocks=len(added),unpacked=new,write=total,old=old,protect=protect,saves=savebytes,space=sizes)
-def prepare(meta):
+    return dict(files=len(seen),created=created,deleted=deleted,modified=len(seen)-created-deleted,blocks=len(added),unpacked=new,write=total,old=old,protect=protect,saves=needed_saves,space=sizes)
+def prepare(meta,*,expected_saves=None):
     selected=folder_id(meta)
     choose_cycle(meta)
     check(selected==folder_id(meta),'任务目录已变化，请重新计算并确认。')
@@ -169,9 +257,15 @@ def prepare(meta):
     for folder in (work,v):folder.mkdir(exist_ok=True,parents=True)
     inputs=preparation_inputs(meta)
     marker=safe_block(v/'preparing.json')
-    if marker.exists():check(state(marker,{})==inputs,'准备期间清单已更换，请重新计算。')
+    resuming=marker.exists()
+    if resuming:check(state(marker,{})==inputs,'准备期间清单已更换，请重新计算。')
     else:statefile(marker,inputs)
-    snap_saves(v.parent/('saves-'+time.strftime('%Y%m%d-%H%M%S')+'-'+str(time.time_ns()%10000000)))
+    if not (resuming and has_matching_saves(v.parent)):
+        partial_dir,verified=resumable_save_dir(v.parent) if resuming else (None,{})
+        need_save_bytes=sum(f.stat().st_size for rel,f in current_save_files().items() if rel not in verified)
+        check(shutil.disk_usage(v.anchor).free>need_save_bytes+3*2**30,f'{v.anchor.upper()} 没有足够的临时空间和安全余量。')
+        check(expected_saves is None or need_save_bytes<=expected_saves,'存档已变化，请重新计算并确认。')
+        snap_saves(partial_dir or (v.parent/('saves-'+time.strftime('%Y%m%d-%H%M%S')+'-'+str(time.time_ns()%10000000))),max_copy=expected_saves)
     for name,expected in inputs['manifests']:
         raw=(steam/'depotcache'/name).read_bytes()
         check(hashlib.sha256(raw).hexdigest()==expected,'准备期间清单已更换，请重新计算。')

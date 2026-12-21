@@ -6,6 +6,17 @@ from settings import root,acf,workspace,vault,cache,index_hash
 
 def check(ok,label):
     if not ok: raise RuntimeError(label)
+def path_segments(name):
+    return tuple(part.casefold() for part in name.replace('/','\\').split('\\') if part)
+def check_path_hierarchy(names):
+    files={}
+    for name in names:
+        files.setdefault(path_segments(name),name)
+    for segs,name in files.items():
+        for i in range(1,len(segs)):
+            parent=segs[:i]
+            if parent in files:
+                check(False,f'暂不支持文件与目录同名切换：{files[parent]} 与 {name}，请交由 Steam 更新。')
 def safe_block(path):
     check(path.resolve()==path and not path.is_symlink() and
           (not os.path.lexists(path) or (path.is_file() and path.stat().st_nlink==1)),

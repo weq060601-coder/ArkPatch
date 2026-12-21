@@ -61,6 +61,7 @@ def scan_blocks(stream,record,name,bad):
 def verify(which='old', *, only=None, scan=False):
     check(not scan or (only is None and which=='old'),'需要完整的旧版扫描。')
     meta=audit()
+    check_path_hierarchy(r['name'] for r in meta['files'])
     damaged={}
     result={'index':index_hash,'files':{}}
     started=last=time.monotonic()
