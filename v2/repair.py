@@ -14,7 +14,7 @@ import offline_engine as eng
 import settings as cfg
 import steam_blocks
 from preflight import check, load, safe_block as safe
-from project import required_volumes
+from project import required_volume_details
 from verify_build import chunks, statinfo
 
 
@@ -102,11 +102,18 @@ def estimate(meta,scan):
             if not steam_blocks.valid(cache,n,h):needed[cache]=(n,h)
     size=sum(n for n,h in needed.values())
     keep=sum(backup.values())+sum(restore.values())
-    other=size if cfg.cache.drive.lower()!=steam_blocks.out.drive.lower() else 0
-    volumes=required_volumes([(cfg.cache,size,2),(cfg.vault,keep,3),(steam_blocks.out,other,2)])
-    for volume,(amount,margin) in volumes.items():
-        check(shutil.disk_usage(volume).free>amount+margin*2**30,
-              f'{volume} 修复空间不足，需再容纳 {amount/2**30:.2f} GiB 并留出 {margin} GiB 余量。')
+    other=0 if steam_blocks.same_volume(steam_blocks.out,cfg.cache) else steam_blocks.steam_stage_bytes(size)
+    volumes=required_volume_details([(cfg.cache,size,2,'修复缓存'),(cfg.vault,keep,3,'原始数据与恢复'),(steam_blocks.out,other,2,'Steam 盘临时暂存')])
+    for volume,(amount,margin,items) in volumes.items():
+        free=shutil.disk_usage(volume).free
+        required=amount+margin*2**30
+        if free<=required:
+            detail=' + '.join(f'{label} {sz/2**30:.2f} GiB' for label,sz in items if sz>0) or '基础安全检查'
+            check(False,
+                  f'{volume} 修复空间不足。\n'
+                  f'用途：{detail}，另需安全余量 {margin} GiB，共需 {required/2**30:.2f} GiB。\n'
+                  f'当前可用：{free/2**30:.2f} GiB，还差约 {(required-free)/2**30:.2f} GiB。\n'
+                  f'建议：先「清理下载缓存」，或完成当前处理后将缓存和备份切换到空间更大的磁盘。')
     names=list(scan['bad'])
     quote=dict(files=len(names),blocks=count,missing=len(needed),unpacked=size,backup=keep,
                requests=fingerprint(sorted(path.name for path in needed)),

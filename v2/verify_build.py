@@ -58,12 +58,29 @@ def scan_blocks(stream,record,name,bad):
             bad.append([i,hashlib.sha256(b).hexdigest()])
         yield b
 
-def verify(which='old', *, only=None, scan=False):
+def _reusable_old(meta):
+    cert=workspace/'old-verified.json'
+    if not cert.is_file():return None,None
+    try:
+        safe_block(cert)
+        from offline_engine import state
+        old=state(cert,{})
+        if (isinstance(old,dict) and old.get('index')==index_hash
+                and old.get('complete') is True and not old.get('bad')
+                and isinstance(old.get('verified_ns'),int)
+                and isinstance(old.get('files'),dict)):
+            return old['files'],old['verified_ns']
+    except (OSError,ValueError,RuntimeError):
+        pass
+    return None,None
+
+def verify(which='old', *, only=None, scan=False, reuse=True):
     check(not scan or (only is None and which=='old'),'需要完整的旧版扫描。')
     meta=audit()
     check_path_hierarchy(r['name'] for r in meta['files'])
     damaged={}
     result={'index':index_hash,'files':{}}
+    prior_files,verified_ns=_reusable_old(meta) if (which=='old' and only is None and reuse) else (None,None)
     started=last=time.monotonic()
     done=0
     rows=meta['files'] if only is None else [r for r in meta['files'] if r['name']==only]
@@ -80,6 +97,12 @@ def verify(which='old', *, only=None, scan=False):
             continue
         if before is None:raise VerificationError('missing',name)
         if before[0]!=r['size']:raise VerificationError('size',name,r['size'],before[0])
+        if (prior_files is not None and name in prior_files and before==prior_files[name]
+                and verified_ns-before[1]>=2_000_000_000):
+            done+=before[0]
+            progress('复用旧版校验',file.name,done,total,force=True)
+            result['files'][name]=before
+            continue
         digest=hashlib.sha1()
         progress(stage,file.name,done,total,force=True)
         with open(file,'rb',buffering=0) as h:
@@ -109,6 +132,8 @@ def verify(which='old', *, only=None, scan=False):
         # A scan is not a verification certificate. Never pass it to start().
         return dict(result,bad=damaged)
     if only is not None:return
+    result['complete']=True
+    result['verified_ns']=time.time_ns()
     from offline_engine import statefile
     statefile(workspace/f'{which}-verified.json',result)
     print('all files verified, elapsed',round(time.monotonic()-started,1),flush=True)

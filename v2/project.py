@@ -86,7 +86,9 @@ def snap_saves(directory,*,max_copy=None):
                 continue
         to_copy.append((rel,file))
     copy_bytes=sum(file.stat().st_size for _,file in to_copy)
-    check(shutil.disk_usage(directory.anchor).free>copy_bytes+3*2**30,f'{directory.anchor.upper()} 没有足够的临时空间和安全余量。')
+    free_backup=shutil.disk_usage(directory.anchor).free
+    check(free_backup>copy_bytes+3*2**30,
+          space_error(directory.anchor.upper(),[('存档备份',copy_bytes)],copy_bytes,3,free_backup))
     check(max_copy is None or copy_bytes<=max_copy,'存档已变化，请重新计算并确认。')
     hashes=dict(reused)
     for rel,file in to_copy:
@@ -188,13 +190,35 @@ def choose_cycle(meta):
                   and state(record.parent/'transaction.json',{})==final,'旧任务尚未完整结束，请保留恢复目录。')
         meta['cycle']=meta.get('cycle',0)+1
 
+def space_error(volume,items,need,margin,free):
+    required=need+margin*2**30
+    shortfall=max(0,required-free)
+    detail=' + '.join(f'{label} {size/2**30:.2f} GiB' for label,size in items if size>0)
+    if not detail:
+        detail='基础安全检查'
+    return (f'{volume} 没有足够的临时空间和安全余量。\n'
+            f'用途：{detail}，另需安全余量 {margin} GiB，共需 {required/2**30:.2f} GiB。\n'
+            f'当前可用：{free/2**30:.2f} GiB，还差约 {shortfall/2**30:.2f} GiB。\n'
+            f'建议：点击界面右上「更改目录」将缓存和备份切换到剩余空间更大的磁盘，或先「清理下载缓存」。')
+
 def required_volumes(locations):
     # Multiple roles may share a drive. Sum the data and keep the largest margin.
     needs={}
-    for path,size,margin in locations:
+    for item in locations:
+        path,size,margin=item[:3]
         volume=path.anchor.upper()
         total,spare=needs.get(volume,(0,0))
         needs[volume]=(total+size,max(spare,margin))
+    return needs
+
+def required_volume_details(locations):
+    needs={}
+    for path,size,margin,label in locations:
+        volume=path.anchor.upper()
+        total,spare,items=needs.get(volume,(0,0,[]))
+        if size>0:
+            items=items+[(label,size)]
+        needs[volume]=(total+size,max(spare,margin),items)
     return needs
 
 def preview(meta):
@@ -241,11 +265,12 @@ def preview(meta):
     c=pending(work/'patch-cache',added)
     g=pending(v,removed,True)+protect+needed_saves
     staging=steam_blocks.out
-    steam_space=0 if same_volume(staging,work) else c
+    steam_space=0 if same_volume(staging,work) else steam_blocks.steam_stage_bytes(c)
     sizes={'cache':c,'backup':g,'game':extra,'steam':steam_space}
-    needs=required_volumes([(work,c,2),(v,g,3),(root,extra,2),(staging,steam_space,2)])
-    for volume,(need,margin) in needs.items():
-        check(shutil.disk_usage(volume).free>need+margin*2**30,f'{volume} 没有足够的临时空间和安全余量。')
+    needs=required_volume_details([(work,c,2,'补丁缓存'),(v,g,3,'存档与恢复'),(root,extra,2,'游戏增长'),(staging,steam_space,2,'Steam 盘临时暂存')])
+    for volume,(need,margin,items) in needs.items():
+        free=shutil.disk_usage(volume).free
+        check(free>need+margin*2**30,space_error(volume,items,need,margin,free))
     return dict(files=len(seen),created=created,deleted=deleted,modified=len(seen)-created-deleted,blocks=len(added),unpacked=new,write=total,old=old,protect=protect,saves=needed_saves,space=sizes)
 def prepare(meta,*,expected_saves=None):
     selected=folder_id(meta)
@@ -263,7 +288,9 @@ def prepare(meta,*,expected_saves=None):
     if not (resuming and has_matching_saves(v.parent)):
         partial_dir,verified=resumable_save_dir(v.parent) if resuming else (None,{})
         need_save_bytes=sum(f.stat().st_size for rel,f in current_save_files().items() if rel not in verified)
-        check(shutil.disk_usage(v.anchor).free>need_save_bytes+3*2**30,f'{v.anchor.upper()} 没有足够的临时空间和安全余量。')
+        free_backup=shutil.disk_usage(v.anchor).free
+        check(free_backup>need_save_bytes+3*2**30,
+              space_error(v.anchor.upper(),[('存档备份',need_save_bytes)],need_save_bytes,3,free_backup))
         check(expected_saves is None or need_save_bytes<=expected_saves,'存档已变化，请重新计算并确认。')
         snap_saves(partial_dir or (v.parent/('saves-'+time.strftime('%Y%m%d-%H%M%S')+'-'+str(time.time_ns()%10000000))),max_copy=expected_saves)
     for name,expected in inputs['manifests']:
@@ -300,5 +327,5 @@ def prepare(meta,*,expected_saves=None):
     saved(v/'index.json',content)
     check(not (v/'write'/'transaction.json').exists(),'任务状态变更')
     statefile(settings,{'job':folder_id(meta),'hash':hashlib.sha256(content).hexdigest(),
-                        'game':str(root),'backups':str(backups),'record':str(acf)})
+                        'game':str(root),'cache':str(home),'backups':str(backups),'record':str(acf)})
     print('恢复数据保存在',v)

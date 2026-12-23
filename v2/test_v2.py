@@ -26,6 +26,9 @@ class Tests(unittest.TestCase):
                         if hasattr(module,k):
                             stack.enter_context(patch.object(module,k,getattr(eng,k)))
                 stack.enter_context(patch.object(ui.cfg,'home',self.path))
+                stack.enter_context(patch.object(ui.cfg,'control_dir',self.path))
+                stack.enter_context(patch.object(ui.cfg,'job_cache_root',self.path))
+                stack.enter_context(patch.object(ui.cfg,'storage_file',self.path/'storage.json'))
                 stack.enter_context(patch.object(ui.cfg,'settings',self.path/'active.json'))
                 stack.enter_context(patch.object(ui,'HERE',self.path))
                 ui.cfg.settings.write_text('{}')

@@ -39,7 +39,7 @@
       <Path Stroke="#73AFC6" StrokeThickness="2.6" StrokeLineJoin="Round" Data="M6,24 L18,30.5 30,24"/>
      </Canvas></Viewbox>
      <TextBlock Text="ArkPatch · 方舟原地更新器" FontWeight="Bold" FontSize="19" Margin="12,0,10,0" VerticalAlignment="Center"/>
-     <Border VerticalAlignment="Center" Background="#E8F1F2" CornerRadius="5" Padding="7,3"><TextBlock Text="v2.1.9" Foreground="#456871" FontFamily="Segoe UI Semibold" FontSize="12"/></Border>
+     <Border VerticalAlignment="Center" Background="#E8F1F2" CornerRadius="5" Padding="7,3"><TextBlock Text="v2.1.10" Foreground="#456871" FontFamily="Segoe UI Semibold" FontSize="12"/></Border>
     </StackPanel>
     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
      <Ellipse x:Name="Dot" Width="8" Height="8" Fill="#91A7B0" Margin="0,0,8,0"/>
@@ -110,8 +110,8 @@
   <Border Grid.Column="2" Style="{StaticResource card}">
    <Grid>
     <StackPanel>
-     <Grid><TextBlock FontSize="16" FontWeight="Bold" Text="磁盘空间"/><TextBlock Text="当前可用" HorizontalAlignment="Right" VerticalAlignment="Center" Style="{StaticResource faint}"/></Grid>
-     <Grid Margin="0,14,0,0">
+     <Grid><TextBlock FontSize="16" FontWeight="Bold" Text="磁盘空间"/><Button x:Name="Storage" Content="更改目录" Padding="8,2" FontSize="12" HorizontalAlignment="Right" VerticalAlignment="Center" ToolTip="选择补丁缓存与恢复备份的存放位置（建议选剩余空间大的磁盘）"/></Grid>
+     <Grid x:Name="Rowgame" Margin="0,14,0,0">
    <StackPanel Orientation="Horizontal">
     <Border CornerRadius="4" Padding="6,2" Background="#EEF3F6"><TextBlock x:Name="Drivegame" Text="—" FontSize="13" FontWeight="SemiBold" FontFamily="Consolas" Foreground="#486371"/></Border>
     <TextBlock Text="游戏安装" FontSize="13" VerticalAlignment="Center" Margin="9,0,0,0"/>
@@ -121,7 +121,7 @@
   <Border Margin="0,7,0,0" Height="6" CornerRadius="3" Background="#EBF0F3">
    <Border x:Name="Bargame" Width="0" CornerRadius="3" HorizontalAlignment="Left" Background="#148C82"/>
   </Border>
-<Grid Margin="0,12,0,0">
+<Grid x:Name="Rowcache" Margin="0,12,0,0">
    <StackPanel Orientation="Horizontal">
     <Border CornerRadius="4" Padding="6,2" Background="#EEF3F6"><TextBlock x:Name="Drivecache" Text="—" FontSize="13" FontWeight="SemiBold" FontFamily="Consolas" Foreground="#486371"/></Border>
     <TextBlock Text="补丁缓存" FontSize="13" VerticalAlignment="Center" Margin="9,0,0,0"/>
@@ -131,7 +131,7 @@
   <Border Margin="0,7,0,0" Height="6" CornerRadius="3" Background="#EBF0F3">
    <Border x:Name="Barcache" Width="0" CornerRadius="3" HorizontalAlignment="Left" Background="#568CB0"/>
   </Border>
-<Grid Margin="0,12,0,0">
+<Grid x:Name="Rowbackup" Margin="0,12,0,0">
    <StackPanel Orientation="Horizontal">
     <Border CornerRadius="4" Padding="6,2" Background="#EEF3F6"><TextBlock x:Name="Drivebackup" Text="—" FontSize="13" FontWeight="SemiBold" FontFamily="Consolas" Foreground="#486371"/></Border>
     <TextBlock Text="存档与恢复" FontSize="13" VerticalAlignment="Center" Margin="9,0,0,0"/>
