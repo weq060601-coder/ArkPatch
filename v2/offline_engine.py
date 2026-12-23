@@ -36,13 +36,64 @@ def game_processes():
         names.update(name.casefold() for name in files if name.lower().endswith('.exe'))
     return names
 
+def _process_image_path(pid):
+    kernel=ctypes.WinDLL('kernel32',use_last_error=True)
+    kernel.OpenProcess.argtypes=[wintypes.DWORD,wintypes.BOOL,wintypes.DWORD]
+    kernel.OpenProcess.restype=wintypes.HANDLE
+    kernel.CloseHandle.argtypes=[wintypes.HANDLE]
+    kernel.CloseHandle.restype=wintypes.BOOL
+    query=kernel.QueryFullProcessImageNameW
+    query.argtypes=[wintypes.HANDLE,wintypes.DWORD,wintypes.LPWSTR,ctypes.POINTER(wintypes.DWORD)]
+    query.restype=wintypes.BOOL
+    h=kernel.OpenProcess(0x1000,False,pid)
+    if not h:
+        return None,ctypes.get_last_error()
+    try:
+        buf=ctypes.create_unicode_buffer(32768)
+        size=wintypes.DWORD(len(buf))
+        if query(h,0,buf,ctypes.byref(size)):
+            return buf.value,0
+        return None,ctypes.get_last_error()
+    finally:
+        kernel.CloseHandle(h)
+
+def _in_game_dir(image_path,bases):
+    try:
+        img=Path(os.path.normcase(os.path.normpath(str(Path(image_path).resolve()))))
+    except OSError:
+        img=Path(os.path.normcase(os.path.normpath(image_path)))
+    for base in bases:
+        try:
+            target=Path(os.path.normcase(os.path.normpath(str(Path(base).resolve()))))
+        except OSError:
+            target=Path(os.path.normcase(os.path.normpath(str(base))))
+        if img.is_relative_to(target):
+            return True
+    return False
+
 def ensure_closed(include_steam=True):
     import csv
+    import settings as cfg
     exe=str(Path(os.environ['SystemRoot'])/'System32'/'tasklist.exe')
     result=subprocess.check_output([exe,'/FO','CSV','/NH'],creationflags=subprocess.CREATE_NO_WINDOW)
-    running={row[0].casefold() for row in csv.reader(result.decode('oem',errors='replace').splitlines()) if row}
-    check(not (include_steam and 'steam.exe' in running),'Exit Steam before patching')
-    check(not running.intersection(game_processes()),'A Steam game is running')
+    procs=[]
+    for row in csv.reader(result.decode('oem',errors='replace').splitlines()):
+        if len(row)>=2 and row[1].isdigit():
+            procs.append((row[0].casefold(),int(row[1])))
+    check(not (include_steam and any(name=='steam.exe' for name,_ in procs)),'Exit Steam before patching')
+    targets=game_processes()
+    bases=[root]
+    if cfg.installation is not None and cfg.installation!=root:
+        bases.append(cfg.installation)
+    for name,pid in procs:
+        if name not in targets:
+            continue
+        img,err=_process_image_path(pid)
+        if img is not None:
+            if _in_game_dir(img,bases):
+                check(False,f'检测到游戏目录内仍有程序运行（{name}），请先保存并退出后再继续。')
+        elif err==5:
+            check(False,f'检测到可能仍在运行的游戏进程（{name}），请先保存并退出后再继续。')
 
 def quiet():
     ensure_closed()

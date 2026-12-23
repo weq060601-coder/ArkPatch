@@ -8,7 +8,7 @@ import settings as cfg
 from preflight import check,audit,load,unique,check_cache
 from project import preview,parts,open_project,jobid,prepare
 from offline_engine import state,statefile,quiet
-from steam_blocks import proc,main as fetch,transfer
+from steam_blocks import proc,main as fetch,transfer,steam_elevated_mismatch,ELEVATED_STEAM_MSG
 from verify_build import verify,statinfo,VerificationError
 from apply_start import start
 import repair
@@ -19,6 +19,7 @@ from steam_manifest import acf_fields, idle_update_flags
 
 HERE=Path(__file__).resolve().parent
 GIB=2**30
+CLEANABLE_MODES=('current','available','pending','mismatch','manifest','unknown')
 def hashfile(f):
     with f.open('rb') as h:return hashlib.file_digest(h,'sha256').hexdigest()
 def raw_status():
@@ -171,10 +172,10 @@ def verification_failure(m):
         pass
     return None
 
-def verify_source(m,only=None,*,scan=False):
+def verify_source(m,only=None,*,scan=False,reuse=True):
     marker=cfg.workspace/'verify-error.json'
     try:
-        damaged=verify(only=only,scan=scan)
+        damaged=verify(only=only,scan=scan,reuse=reuse)
     except VerificationError as exc:
         statefile(marker,dict(job=jobid(m),index=cfg.index_hash,code=exc.code,name=exc.name,
                               offset=exc.offset,time=int(time.time())))
@@ -249,7 +250,27 @@ def status():
     online=proc()
     if mode=='continue' and not online:
         detail='Steam 已关闭。缓存齐全时可直接复核，缺少补丁块时再登录。'
-    return dict(**r,mode=mode,title=title,detail=detail,steam=online,backupPath=str(cfg.backups),report=report,disks=disks,job=ident)
+    can_clean=False
+    if mode in CLEANABLE_MODES and not rollback and report.get('after')==r['build']:
+        try:
+            base=cfg.cache
+            if (base.is_dir() and base.name=='patch-cache' and not base.is_symlink()
+                    and not base.is_junction() and base.resolve()==base):
+                can_clean=any(base.glob('*.bin'))
+        except OSError:
+            can_clean=False
+    any_unfinished=False
+    try:
+        if cfg.base.is_dir():
+            any_unfinished=any(cfg.has_unfinished_active(f) for f in cfg.base.glob('[0-9]*/active.json'))
+    except OSError:
+        any_unfinished=True
+    can_change_storage=(mode not in ('resume','continue','repair','peer')
+                        and not rollback and not any_unfinished and not cfg.peer_interrupted())
+    return dict(**r,mode=mode,title=title,detail=detail,steam=online,backupPath=str(cfg.backups),
+                cachePath=str(cfg.home),storagePath=str(cfg.storage_root),storageSource=cfg.storage_source,
+                canCleanCache=can_clean,canChangeStorage=can_change_storage,
+                report=report,disks=disks,job=ident)
 def cache_files():
     rec=latest_report()
     check(rec,'没有完成记录')
@@ -260,7 +281,9 @@ def cache_files():
     check(m['target']==raw_status()['build'],'仅能清理当前已安装版本的下载缓存')
     base=cfg.cache
     if not base.exists():return []
-    check(base.name=='patch-cache' and base.resolve()==base and base.is_relative_to(cfg.home),'缓存位置异常')
+    check(base.name=='patch-cache' and not base.is_symlink() and not base.is_junction()
+          and base.resolve()==base and base.parent==cfg.workspace
+          and base.is_relative_to(cfg.job_cache_root),'缓存位置异常')
     files={}
     for row in m['files']:
         check(re.fullmatch(r'plan-\d+\.json',row['filename']),'计划名称异常')
@@ -306,10 +329,20 @@ def same_update(m):
     check(jobid(current)==jobid(m) and content_ids(current)==content_ids(m),'检测到另一版本或内容包，请重新检查')
 
 def require_steam_paused():
-    raw=cfg.acf.read_bytes()
-    fields=acf_fields(raw)['appstate']
-    flags=fields.get('stateflags','')
-    check(idle_update_flags(flags) and (int(flags)&512==512),'请先在 Steam 下载页暂停本游戏的更新，再继续。')
+    for attempt in range(4):
+        raw=cfg.acf.read_bytes()
+        fields=acf_fields(raw)['appstate']
+        flags=fields.get('stateflags','')
+        if (idle_update_flags(flags)
+                and fields.get('bytesdownloaded','0')=='0'
+                and fields.get('bytesstaged','0')=='0'
+                and fields.get('stagingsize','0')=='0'
+                and not fields.get('stageddepots')):
+            return
+        if flags.isdigit() and (int(flags)&8388608) and attempt<3:
+            time.sleep(.5)
+            continue
+        check(False,f'请先在 Steam 下载页暂停本游戏的更新，再继续。（Steam 当前仍有活动任务或暂存记录，状态码 {flags or "未知"}）')
 def missing_patch_cache(m):
     for row in m['files']:
         p=load(row,allow_missing=True)
@@ -370,15 +403,59 @@ def worker(key,approved=''):
 def require_safe():
     import winreg
     check(proc(),'请先打开并登录 Steam，然后重试。')
+    check(not steam_elevated_mismatch(),ELEVATED_STEAM_MSG)
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER,r'Software\Valve\Steam') as key:
         check(int(winreg.QueryValueEx(key,'RunningAppID')[0])==0,'检测到正在运行的游戏，请先保存并退出游戏。')
 def plan_id(meta,result):
     # A confirmation applies only to the exact versions, depots and storage quote shown.
     data=[cfg.APP_ID,jobid(meta),meta.get('cycle',0),content_ids(meta),result,*map(str,(cfg.steam,cfg.acf,cfg.root,cfg.home,cfg.backups))]
     return hashlib.sha256(json.dumps(data,sort_keys=True,separators=(',',':')).encode()).hexdigest()
+def probe_writable(folder):
+    folder.mkdir(parents=True,exist_ok=True)
+    probe=folder/f'.arkpatch-write-test-{os.getpid()}-{time.time_ns()}'
+    try:
+        fd=os.open(str(probe),os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+        os.close(fd)
+    except OSError as exc:
+        raise RuntimeError('所选目录不可写，请选择其他位置或检查权限。') from exc
+    finally:
+        try:
+            if os.path.lexists(probe):probe.unlink()
+        except OSError:
+            pass
+def set_storage(target_text):
+    peer=cfg.peer_interrupted()
+    check(not peer,peer_block_message(peer) if peer else '')
+    with locked('guard.lock'):
+        with locked('writer.lock'):
+            check(not cfg.interrupted(),'有游戏存在未完成的更新或回滚任务，请先完成恢复后再更改目录。')
+            if cfg.base.is_dir():
+                for active_file in sorted(cfg.base.glob('[0-9]*/active.json')):
+                    check(not cfg.has_unfinished_active(active_file),'有游戏存在未完成的更新或回滚任务，请先完成恢复后再更改目录。')
+            text=(target_text or '').strip()
+            if text=='reset':
+                if os.path.lexists(cfg.storage_file):
+                    check(not cfg.storage_file.is_symlink() and cfg.storage_file.resolve(strict=True)==cfg.storage_file,
+                          '存储配置文件异常。')
+                    cfg.storage_file.unlink()
+                emit('storage',reset=True)
+                return
+            s_steam=cfg.local_folder(cfg.client_path(),'steam')
+            s_apps=cfg.local_folder(s_steam/'steamapps','library',create_later=True)
+            extra=[]
+            for _,game_path,*_ in cfg.installations(s_steam):
+                extra.append(game_path.parents[1])
+                phys=cfg.physical_game(game_path)
+                if phys is not None:extra.append(phys)
+            target=cfg.validate_storage_choice(text,s_steam,s_apps,tuple(extra))
+            probe_writable(target)
+            statefile(cfg.storage_file,{'root':str(target)})
+            emit('storage',storagePath=str(target))
 def execute(action,key='',approved=''):
     if action=='status':
         emit('status',**status());return
+    if action=='storage':
+        set_storage(key);return
     peer=cfg.peer_interrupted()
     check(not peer,peer_block_message(peer) if peer else '')
     if action=='worker':
@@ -388,7 +465,7 @@ def execute(action,key='',approved=''):
         # Never prepare a new plan if a worker survived its original launcher.
         with locked('writer.lock'):pass
         if action=='cache' or action=='clean':
-            check(status()['mode']=='current','有正在进行或未完成的更新，禁止清理。')
+            check(status()['mode'] in CLEANABLE_MODES,'有正在进行或未完成的更新，禁止清理。')
             if action=='clean':check(key==raw_status()['build'],'当前版本已变化，请重新核对缓存。')
             clean(action=='clean');return
         now=status()
@@ -415,7 +492,7 @@ def execute(action,key='',approved=''):
                 else:
                     m=audit()
                     same_update(m)
-                    if not verify_source(m,scan=True):emit('rescanned')
+                    if not verify_source(m,scan=True,reuse=False):emit('rescanned')
             return
         if action=='recheck':
             check(now['mode']=='repair','当前任务没有需要复查的文件。')
@@ -454,6 +531,7 @@ def execute(action,key='',approved=''):
 from contextlib import contextmanager
 @contextmanager
 def locked(name):
+    cfg.base.mkdir(exist_ok=True,parents=True)
     with (cfg.base/name).open('a+b') as lock:
         lock.seek(0)
         try:msvcrt.locking(lock.fileno(),msvcrt.LK_NBLCK,1)
@@ -464,23 +542,37 @@ def friendly(msg):
     return next((w for prefix,w in pairs.items() if msg.startswith(prefix)),msg)
 if __name__=='__main__':
     lock=ctypes.windll.kernel32.SetThreadExecutionState
+    action=sys.argv[1] if len(sys.argv)>1 else ''
     try:
-        if sys.argv[1]=='catalog':
+        if action=='catalog':
             games,states=cfg.scan(cfg.steam)
             pending=cfg.interrupted()
             check(not pending or pending in games,'有未完成写入，请保持 Steam 关闭并检查游戏目录。App ID '+pending)
             emit('catalog',games=games,states=states,pending=pending,selected=pending or next(iter(games),''))
             sys.exit(0)
+        if action=='storage':
+            cfg.base.mkdir(exist_ok=True,parents=True)
+            lock(0x80000001)
+            set_storage(os.environ.get('ARKPATCH_STORAGE_TARGET','') or (sys.argv[2] if len(sys.argv)>2 else ''))
+            sys.exit(0)
         cfg.validate_paths()
         check(cfg.interrupted() in ('',cfg.APP_ID),'另一个游戏有未完成写入，请先完成恢复。')
-        if sys.argv[1]!='status':
+        if action!='status':
+            cfg.base.mkdir(exist_ok=True,parents=True)
             cfg.home.mkdir(exist_ok=True,parents=True)
             lock(0x80000001)
         execute(*sys.argv[1:])
     except cfg.PathIssue as e:
-        if sys.argv[1]=='status':
+        if action=='status':
+            any_unfinished=False
+            try:
+                if cfg.base.is_dir():
+                    any_unfinished=any(cfg.has_unfinished_active(f) for f in cfg.base.glob('[0-9]*/active.json'))
+            except OSError:
+                any_unfinished=True
             emit('status',appid=cfg.APP_ID,mode='path',title=cfg.LABELS[e.role]+'需检查',detail=cfg.REASONS[e.reason],
-                 pathRole=e.role,pathIssue=e.reason)
+                 pathRole=e.role,pathIssue=e.reason,storagePath=str(cfg.storage_root),
+                 canChangeStorage=e.role in ('cache','backup') and not any_unfinished and not cfg.peer_interrupted())
         else:
             emit('error',message=str(e),pathRole=e.role,pathIssue=e.reason);sys.exit(1)
     except Paused as e:emit('paused',message=str(e));sys.exit(2)
@@ -491,4 +583,4 @@ if __name__=='__main__':
         print(traceback.format_exc(),flush=True)
         emit('error',message=err or type(e).__name__);sys.exit(1)
     finally:
-        if sys.argv[1] not in ('status','catalog'):lock(0x80000000)
+        if action not in ('status','catalog'):lock(0x80000000)

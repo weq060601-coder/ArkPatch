@@ -12,9 +12,13 @@ APP_ID = os.environ.get("ARKPATCH_APPID", ARK)
 if not re.fullmatch('[1-9][0-9]{0,9}', APP_ID) or int(APP_ID)>4294967295:
     raise ValueError('无效的 Steam App ID')
 base = Path(os.environ["LOCALAPPDATA"]) / "ArkPatch" / "UniversalPreview"
+storage_file = base / "storage.json"
+storage_root = base
+storage_source = "default"
 data_dir = base / APP_ID
 backup_base = Path(os.environ["ARKPATCH_BACKUPS"]) / "UniversalPreview" if os.environ.get("ARKPATCH_BACKUPS") else base / "Backups"
 backup_dir = backup_base / APP_ID
+job_cache_root = data_dir
 
 
 LABELS = {'game': '游戏安装目录', 'library': 'Steam 游戏库', 'steam': 'Steam 客户端目录',
@@ -260,6 +264,124 @@ def interrupted():
     return ''
 
 
+def read_storage_root(file=None):
+    target = storage_file if file is None else file
+    if not os.path.lexists(target):
+        return None
+    try:
+        if target.is_symlink() or target.resolve(strict=True) != target or target.stat().st_nlink != 1:
+            raise PathIssue('cache', 'unsafe')
+        info = json.loads(target.read_bytes())
+    except PathIssue:
+        raise
+    except (OSError, ValueError) as exc:
+        raise PathIssue('cache', 'unavailable') from exc
+    if not isinstance(info, dict) or not isinstance(info.get('root'), str) or not info['root'].strip():
+        raise PathIssue('cache', 'unsafe')
+    return Path(info['root'])
+
+
+def is_completed_record(info):
+    if (not isinstance(info, dict) or not isinstance(info.get('job'), str)
+            or not re.fullmatch(r'[0-9]+-[0-9]+(?:-r[1-9][0-9]{0,5})?', info['job'])
+            or not isinstance(info.get('backups'), str) or not info['backups']):
+        return False
+    recovery = Path(info['backups']) / ('Patch-' + info['job']) / 'recovery'
+    try:
+        return ((recovery / 'write' / 'complete.json').is_file()
+                and not (recovery / 'undo' / 'transaction.json').exists())
+    except OSError:
+        return False
+
+
+def has_unfinished_active(active_file):
+    if not os.path.lexists(active_file):
+        return False
+    try:
+        if active_file.is_symlink() or active_file.resolve(strict=True) != active_file or active_file.stat().st_nlink != 1:
+            return True
+        info = json.loads(active_file.read_bytes())
+    except (OSError, ValueError):
+        return True
+    return not is_completed_record(info)
+
+
+def normalize_storage_target(chosen):
+    if not isinstance(chosen, (str, Path)) or not str(chosen).strip():
+        raise PathIssue('cache', 'relative')
+    target = Path(str(chosen).strip())
+    check_drive(target, 'cache')
+    target = Path(os.path.normpath(target))
+    if target == target.parent:
+        target = target / 'ArkPatchData'
+    return target
+
+
+def _overlaps_any(folder, bases):
+    return any(folder.is_relative_to(base) or base.is_relative_to(folder) for base in bases)
+
+
+def validate_storage_choice(chosen, steam_folder, apps_dir, extra_bases=()):
+    target = normalize_storage_target(chosen)
+    resolved = local_folder(target, 'cache', create_later=True)
+    uni_sub = local_folder(resolved / 'UniversalPreview', 'cache', create_later=True)
+    backup_sub = local_folder(uni_sub / 'Backups', 'backup', create_later=True)
+    forbidden = (steam_folder, apps_dir, *extra_bases)
+    for role, folder in (('cache', resolved), ('cache', uni_sub), ('backup', backup_sub)):
+        if _overlaps_any(folder, forbidden):
+            raise PathIssue(role, 'overlap')
+    return resolved
+
+
+def default_storage_paths(steam_folder, game_root, acf_file, apps_dir):
+    env_storage = os.environ.get('ARKPATCH_STORAGE', '').strip()
+    active_file = base / APP_ID / 'active.json'
+    if env_storage:
+        chosen = validate_storage_choice(env_storage, steam_folder, apps_dir, (acf_file.parent, game_root))
+        source = 'env'
+        d_dir = chosen / 'UniversalPreview' / APP_ID
+        b_dir = chosen / 'UniversalPreview' / 'Backups' / APP_ID
+    elif os.path.lexists(storage_file):
+        chosen = validate_storage_choice(read_storage_root(storage_file), steam_folder, apps_dir, (acf_file.parent, game_root))
+        source = 'config'
+        d_dir = chosen / 'UniversalPreview' / APP_ID
+        b_dir = chosen / 'UniversalPreview' / 'Backups' / APP_ID
+    elif has_unfinished_active(active_file):
+        source = 'legacy'
+        d_dir = base / APP_ID
+        b_dir = base / 'Backups' / APP_ID
+        try:
+            active = json.loads(active_file.read_bytes())
+            if isinstance(active, dict):
+                if isinstance(active.get('cache'), str) and active['cache']:
+                    d_dir = Path(active['cache'])
+                if isinstance(active.get('backups'), str) and active['backups']:
+                    b_dir = Path(active['backups'])
+        except (OSError, ValueError):
+            pass
+        chosen = d_dir
+    else:
+        chosen = base
+        source = 'default'
+        d_dir = base / APP_ID
+        b_dir = base / 'Backups' / APP_ID
+        if (game_root is not None
+                and game_root.anchor.upper() != base.anchor.upper()
+                and ctypes.windll.kernel32.GetDriveTypeW(game_root.anchor) == 3):
+            candidate = Path(game_root.anchor) / 'ArkPatchData'
+            try:
+                resolved = validate_storage_choice(candidate, steam_folder, apps_dir, (acf_file.parent, game_root))
+                chosen = resolved
+                source = 'auto'
+                d_dir = resolved / 'UniversalPreview' / APP_ID
+                b_dir = resolved / 'UniversalPreview' / 'Backups' / APP_ID
+            except PathIssue:
+                pass
+    if os.environ.get('ARKPATCH_BACKUPS'):
+        b_dir = Path(os.environ['ARKPATCH_BACKUPS']) / 'UniversalPreview' / APP_ID
+    return chosen, source, d_dir, b_dir
+
+
 def resolve_paths(client, data, backup):
     steam = local_folder(client, 'steam')
     client_apps = local_folder(steam / 'steamapps', 'library', create_later=True)
@@ -279,7 +401,7 @@ def resolve_paths(client, data, backup):
     if root!=installation and (root in (acf.parent/'common',client_apps/'common') or root.is_relative_to(steam/'appcache')):
         raise PathIssue('game','unsafe')
     for role, folder in [('cache', home), ('backup', backups)]:
-        if any(folder.is_relative_to(base) for base in (acf.parent, root, client_apps)):
+        if any(folder.is_relative_to(base_dir) or base_dir.is_relative_to(folder) for base_dir in (acf.parent, root, client_apps, steam)):
             raise PathIssue(role, 'overlap')
     return steam, installation, root, acf, home, backups, client_apps
 
@@ -301,6 +423,8 @@ def validate_paths():
 
 
 def configured():
+    global job_cache_root
+    job_cache_root = home
     if not os.path.lexists(settings):
         return home / "no-project", backups / "no-project", ""
     try:
@@ -315,34 +439,57 @@ def configured():
     if s.get('appid')!=APP_ID:raise PathIssue('cache','changed')
     if not isinstance(s.get('game'), str) or Path(s['game']) != root:
         raise PathIssue('game', 'changed')
-    if not isinstance(s.get('backups'), str) or Path(s['backups']) != backups:
-        raise PathIssue('backup', 'changed')
+    if not isinstance(s.get('backups'), str) or not s['backups']:
+        raise PathIssue('backup', 'unsafe')
+    recorded_backups = Path(s['backups'])
+    if 'cache' in s:
+        if not isinstance(s.get('cache'), str) or not s['cache']:
+            raise PathIssue('cache', 'unsafe')
+        recorded_cache = Path(s['cache'])
+    else:
+        recorded_cache = home if recorded_backups == backups else (base / APP_ID)
     if 'record' in s and (not isinstance(s['record'], str) or Path(s['record']) != acf):
         raise PathIssue('record', 'changed')
-    work = home / s['job']
-    recovery = backups / ('Patch-' + s['job']) / 'recovery'
+    if not is_completed_record(s):
+        if recorded_backups != backups:
+            raise PathIssue('backup', 'changed')
+        if recorded_cache != home:
+            raise PathIssue('cache', 'changed')
+    work = recorded_cache / s['job']
+    recovery = recorded_backups / ('Patch-' + s['job']) / 'recovery'
     for role, folder in [('cache', work), ('backup', recovery)]:
         if local_folder(folder, role, create_later=True) != folder:
             raise PathIssue(role, 'unsafe')
+    job_cache_root = recorded_cache
     return work, recovery, s['hash']
 
 
 # Catalog discovery must also work when the default game is not installed.
 steam=client_path()
 client_apps=steam/'steamapps'
+settings=base/APP_ID/'active.json'
 path_error=None
 paths=None
 try:
+    _steam_init=local_folder(steam,'steam')
+    _apps_init=local_folder(_steam_init/'steamapps','library',create_later=True)
+    try:
+        _inst_init=find_game(_steam_init,diagnose=True)
+    except (OSError,UnicodeError) as exc:
+        raise PathIssue('library','unavailable') from exc
+    _acf_init=_inst_init.parents[1]/f'appmanifest_{APP_ID}.acf'
+    _root_init=local_folder(_inst_init,'game')
+    storage_root,storage_source,data_dir,backup_dir=default_storage_paths(_steam_init,_root_init,_acf_init,_apps_init)
     paths=resolve_paths(steam,data_dir,backup_dir)
     steam,installation,root,acf,home,backups,client_apps=paths
-    settings=home/'active.json'
+    job_cache_root=home
     workspace,vault,index_hash=configured()
 except PathIssue as exc:
     path_error=exc
     installation=None
     home,backups=data_dir,backup_dir
+    job_cache_root=home
     root=client_apps/'common'/('missing-'+APP_ID)
     acf=client_apps/f'appmanifest_{APP_ID}.acf'
-    settings=home/'active.json'
     workspace,vault,index_hash=home/'invalid',backups/'invalid',''
 cache=workspace/'patch-cache'

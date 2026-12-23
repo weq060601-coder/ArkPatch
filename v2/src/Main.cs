@@ -15,7 +15,7 @@ using Map=System.Collections.Generic.Dictionary<string,object>;
 using IOPath=System.IO.Path;
 using ShapePath=System.Windows.Shapes.Path;
 
-[assembly: System.Reflection.AssemblyVersion("3.0.0.9")]
+[assembly: System.Reflection.AssemblyVersion("3.0.0.10")]
 internal sealed class ArkLocal {
     static readonly string Folder=AppDomain.CurrentDomain.BaseDirectory;
     static readonly string Work=IOPath.Combine(Folder,"v2");
@@ -34,13 +34,13 @@ internal sealed class ArkLocal {
     static JavaScriptSerializer json=new JavaScriptSerializer();
     readonly Grid page;
     readonly Window win;
-    bool rollingBack, canRepair, busy, allowPause, stopping, polling;
-    string request, mode="", job="", phase="", approval="", cacheBuild="";
+    bool rollingBack, canRepair, canCleanCache, canChangeStorage, busy, allowPause, stopping, polling;
+    string request, mode="", job="", phase="", approval="", cacheBuild="", storageTarget="";
     Map record;
     readonly System.Windows.Threading.DispatcherTimer refresh=new System.Windows.Threading.DispatcherTimer{Interval=TimeSpan.FromSeconds(15)};
-    string diagnostic="ArkPatch v3.0.0-preview.9\r\nmode=initializing";
+    string diagnostic="ArkPatch v3.0.0-preview.10\r\nmode=initializing";
     static string DiagnosticText(Map v){
-        var lines=new StringBuilder("ArkPatch v3.0.0-preview.9\r\n");
+        var lines=new StringBuilder("ArkPatch v3.0.0-preview.10\r\n");
         foreach(string key in new[]{"appid","mode","rollback","cacheKind","cacheCount","cacheError","steam","build","target","latest","flags","result","touched","download","downloaded","stageBytes","staged","stagingSize","stagingState","depotState","installedCount","differentCount","unknownCount","beta","branch","pathIssue","pathRole","manifestIssue","depot","failureCode","failureOffset"}){
             string value=S(v,key);
             if(Regex.IsMatch(value,@"\A[a-zA-Z0-9_-]{1,24}\z"))lines.AppendLine(key+"="+value);
@@ -62,14 +62,15 @@ internal sealed class ArkLocal {
     }
     DateTime nextScan=DateTime.MinValue;
     int pendingCount;
-    string backupPath="",appId="",gameTitle="";
+    string backupPath="",cachePath="",storagePath="",appId="",gameTitle="";
     ComboBox Games {get{return UI<ComboBox>("Games");}}
     void SelectGame(){
         var item=Games.SelectedItem as ComboBoxItem;
         appId=item==null?"":(string)item.Tag;
         gameTitle=item==null?"":(string)item.DataContext;
-        approval=job=mode=cacheBuild=backupPath="";record=null;
-        diagnostic="ArkPatch v3.0.0-preview.9\r\nmode=initializing";
+        approval=job=mode=cacheBuild=backupPath=cachePath="";record=null;
+        canCleanCache=canChangeStorage=false;
+        diagnostic="ArkPatch v3.0.0-preview.10\r\nmode=initializing";
         Label("Sub",item==null?"STEAM   /   游戏库":gameTitle+"    ·    App ID  "+appId);
         foreach(var key in new[]{"Installed","Target","Latest","Before","After","Network","Blocks","Files","Date"})Label(key,"—");
         Label("Badge","暂无记录"); Label("Save","尚未读取此游戏的更新记录");
@@ -106,6 +107,100 @@ internal sealed class ArkLocal {
     void OpenBackups(){
         if(Directory.Exists(backupPath)) Open(backupPath);
         else Info("恢复目录","首次备份时会自动创建目录。\n"+backupPath);
+    }
+    [System.Runtime.InteropServices.ComImport, System.Runtime.InteropServices.Guid("DC1C5A9C-E88A-4dde-A5A1-60F82A20AEF7")]
+    class FileOpenDialogRCW {}
+    [System.Runtime.InteropServices.ComImport, System.Runtime.InteropServices.Guid("43826D1E-E718-42EE-BC55-A1E261C37BFE"), System.Runtime.InteropServices.InterfaceType(System.Runtime.InteropServices.ComInterfaceType.InterfaceIsIUnknown)]
+    interface IShellItem {
+        void BindToHandler(IntPtr pbc, ref Guid bhid, ref Guid riid, out IntPtr ppv);
+        void GetParent(out IShellItem ppsi);
+        void GetDisplayName(uint sigdnName, [System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.LPWStr)] out string ppszName);
+        void GetAttributes(uint sfgaoMask, out uint psfgaoAttribs);
+        void Compare(IShellItem psi, uint hint, out int piOrder);
+    }
+    [System.Runtime.InteropServices.ComImport, System.Runtime.InteropServices.Guid("42f85136-db7e-439c-85f1-e4075d135fc8"), System.Runtime.InteropServices.InterfaceType(System.Runtime.InteropServices.ComInterfaceType.InterfaceIsIUnknown)]
+    interface IFileOpenDialog {
+        [System.Runtime.InteropServices.PreserveSig] int Show(IntPtr hwndOwner);
+        void SetFileTypes(uint cFileTypes, IntPtr rgFilterSpec);
+        void SetFileTypeIndex(uint iFileType);
+        void GetFileTypeIndex(out uint piFileType);
+        void Advise(IntPtr pfde, out uint pdwCookie);
+        void Unadvise(uint dwCookie);
+        void SetOptions(uint fos);
+        void GetOptions(out uint pfos);
+        void SetDefaultFolder(IShellItem psi);
+        void SetFolder(IShellItem psi);
+        void GetFolder(out IShellItem ppsi);
+        void GetCurrentSelection(out IShellItem ppsi);
+        void SetFileName([System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.LPWStr)] string pszName);
+        void GetFileName([System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.LPWStr)] out string pszName);
+        void SetTitle([System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.LPWStr)] string pszTitle);
+        void SetOkButtonLabel([System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.LPWStr)] string pszText);
+        void SetFileNameLabel([System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.LPWStr)] string pszLabel);
+        void GetResult(out IShellItem ppsi);
+        void AddPlace(IShellItem psi, int fdap);
+        void SetDefaultExtension([System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.LPWStr)] string pszDefaultExtension);
+        void Close(int hr);
+        void SetClientGuid(ref Guid guid);
+        void ClearClientData();
+        void SetFilter(IntPtr pFilter);
+        void GetResults(out IntPtr ppenum);
+        void GetSelectedItems(out IntPtr ppsai);
+    }
+    [System.Runtime.InteropServices.DllImport("shell32.dll", CharSet=System.Runtime.InteropServices.CharSet.Unicode, PreserveSig=true)]
+    static extern int SHCreateItemFromParsingName(string pszPath, IntPtr pbc, ref Guid riid, out IShellItem ppv);
+    string PickFolder(string initialPath){
+        IFileOpenDialog dialog=null;
+        IShellItem initItem=null, resultItem=null;
+        try{
+            dialog=(IFileOpenDialog)new FileOpenDialogRCW();
+            uint opts;
+            dialog.GetOptions(out opts);
+            dialog.SetOptions(opts | 0x20u | 0x40u | 0x8u);
+            dialog.SetTitle("选择 ArkPatch 缓存与恢复数据存放目录（建议选大空间磁盘）");
+            string seed=initialPath;
+            while(!string.IsNullOrEmpty(seed) && !Directory.Exists(seed)){
+                string parent=IOPath.GetDirectoryName(seed);
+                if(parent==seed)break;
+                seed=parent;
+            }
+            if(!string.IsNullOrEmpty(seed) && Directory.Exists(seed)){
+                Guid itemGuid=new Guid("43826D1E-E718-42EE-BC55-A1E261C37BFE");
+                if(SHCreateItemFromParsingName(seed,IntPtr.Zero,ref itemGuid,out initItem)==0 && initItem!=null)
+                    dialog.SetFolder(initItem);
+            }
+            IntPtr hwnd=win!=null?new System.Windows.Interop.WindowInteropHelper(win).Handle:IntPtr.Zero;
+            if(dialog.Show(hwnd)!=0)return null;
+            dialog.GetResult(out resultItem);
+            if(resultItem==null)return null;
+            string selected;
+            resultItem.GetDisplayName(0x80058000u,out selected);
+            return selected;
+        }finally{
+            if(resultItem!=null)System.Runtime.InteropServices.Marshal.ReleaseComObject(resultItem);
+            if(initItem!=null)System.Runtime.InteropServices.Marshal.ReleaseComObject(initItem);
+            if(dialog!=null)System.Runtime.InteropServices.Marshal.ReleaseComObject(dialog);
+        }
+    }
+    async Task ChangeStorage(){
+        if(busy || !canChangeStorage)return;
+        string picked;
+        try{picked=PickFolder(storagePath);}
+        catch(Exception ex){Info("无法打开目录选择框",ex.Message);return;}
+        if(string.IsNullOrEmpty(picked))return;
+        string normalized=IOPath.GetFullPath(picked);
+        string root=IOPath.GetPathRoot(normalized);
+        if(string.Equals(normalized,root,StringComparison.OrdinalIgnoreCase))
+            normalized=IOPath.Combine(normalized,"ArkPatchData");
+        string nextRoot=IOPath.Combine(normalized,"UniversalPreview");
+        string nextBackup=IOPath.Combine(nextRoot,"Backups");
+        if(!Ask("确认更改工作目录",
+            "新目录："+normalized+"\n\n"+
+            "各游戏补丁缓存将存放到：\n"+nextRoot+"\\<AppID>\n\n"+
+            "恢复数据将存放到：\n"+nextBackup+"\\<AppID>\n\n"+
+            "已有的历史备份和已完成记录不会自动移动。\n确定应用此目录吗？"))return;
+        storageTarget=normalized;
+        await Run("storage");
     }
     T UI<T>(string key) where T:FrameworkElement {return (T)page.FindName(key);}
     void Label(string key,string text) {UI<TextBlock>(key).Text=text;}
@@ -188,7 +283,8 @@ internal sealed class ArkLocal {
         Btn("Backups").Click+=(s,e)=>OpenBackups();
         Btn("Logs").Click+=(s,e)=>Open(LogDir);
         Btn("Report").Click+=(s,e)=>Report();
-        Btn("Cache").Click+=async(s,e)=>{if(!busy)await Run("cache");};
+        Btn("Cache").Click+=async(s,e)=>{if(!busy && canCleanCache)await Run("cache");};
+        Btn("Storage").Click+=async(s,e)=>{await ChangeStorage();};
     }
     void Open(string path) {
         try{Process.Start(new ProcessStartInfo(path){UseShellExecute=true});}catch(Exception ex){Info("未能打开",ex.Message);}
@@ -224,6 +320,8 @@ internal sealed class ArkLocal {
         Label("Target",S(v,"target")=="0" || S(v,"target")==""?"—":S(v,"target"));
         mode=S(v,"mode"); job=S(v,"job"); rollingBack=mode=="resume" && S(v,"rollback")=="True";
         canRepair=mode=="repair" && (S(v,"failureCode")=="chunk" || S(v,"failureCode")=="hash");
+        canCleanCache=S(v,"canCleanCache")=="True";
+        canChangeStorage=S(v,"canChangeStorage")=="True";
         bool steam=S(v,"steam")=="True";
         Label("Steam",mode=="path"?"Steam 未检查":steam?"Steam 正在运行":"Steam 已关闭");
         UI<Ellipse>("Dot").Fill=Paint(steam?"#0EAD83":"#91A7B0");
@@ -238,6 +336,10 @@ internal sealed class ArkLocal {
         Label("Network",found?Size(N(record,"network")):"—");Label("Blocks",found?N(record,"blocks").ToString("N0"):"—");
         Label("Files",found?S(record,"count")+" / "+S(record,"count"):"—");
         backupPath=S(v,"backupPath");
+        cachePath=S(v,"cachePath");
+        storagePath=S(v,"storagePath");
+        if(cachePath!="")UI<Grid>("Rowcache").ToolTip="补丁缓存目录："+cachePath;
+        if(backupPath!="")UI<Grid>("Rowbackup").ToolTip="恢复数据目录："+backupPath;
         foreach(string drive in new[]{"game","cache","backup"}){
             var d=Child(Child(v,"disks"),drive);
             Label("Drive"+drive,S(d,"drive"));
@@ -270,7 +372,7 @@ internal sealed class ArkLocal {
         ActionButton(stopping?"等待暂停…":allowPause?"安全暂停":"处理中…",allowPause);
         if(!stopping){
             bool writing=phase=="原地修复旧版" || phase=="原地写入" || phase=="整文件回读" || phase=="准备写入" || phase=="写入前复核" || phase=="写入新增文件";
-            Label("Note",phase=="退出 Steam"?"请在 Steam 中确认退出，可安全暂停":phase=="复查问题文件"?"仅检查该文件，不会下载或写入游戏":phase=="原地写入"?"请勿启动 Steam 或强行关机，可点安全暂停":writing?"请勿启动 Steam，也不要关机":"请勿同时在 Steam 里启动游戏或更新");
+            Label("Note",phase=="退出 Steam"?"如 Steam 未自动退出，可直接右键托盘手动退出，关闭后会自动继续":phase=="复查问题文件"?"仅检查该文件，不会下载或写入游戏":phase=="原地写入"?"请勿启动 Steam 或强行关机，可点安全暂停":writing?"请勿启动 Steam，也不要关机":"请勿同时在 Steam 里启动游戏或更新");
         }
         if(phase=="退出 Steam"){
             Label("Steam","等待 Steam 退出");UI<Ellipse>("Dot").Fill=Paint("#E29C38");
@@ -304,10 +406,12 @@ internal sealed class ArkLocal {
             WorkingDirectory=Work,UseShellExecute=false,CreateNoWindow=true,
             RedirectStandardOutput=true,RedirectStandardError=true,StandardOutputEncoding=Encoding.UTF8,StandardErrorEncoding=Encoding.UTF8
         };
-        if(action!="catalog" && !Regex.IsMatch(appId,@"\A[1-9][0-9]{0,9}\z"))throw new InvalidOperationException("请先选择游戏。");
-        if(action=="catalog")psi.EnvironmentVariables.Remove("ARKPATCH_APPID");
+        if(action!="catalog" && action!="storage" && !Regex.IsMatch(appId,@"\A[1-9][0-9]{0,9}\z"))throw new InvalidOperationException("请先选择游戏。");
+        if(action=="catalog" || action=="storage")psi.EnvironmentVariables.Remove("ARKPATCH_APPID");
         else psi.EnvironmentVariables["ARKPATCH_APPID"]=appId;
         psi.EnvironmentVariables["ARK_LOCAL_REQUEST"]=request;
+        if(action=="storage")psi.EnvironmentVariables["ARKPATCH_STORAGE_TARGET"]=storageTarget;
+        else psi.EnvironmentVariables.Remove("ARKPATCH_STORAGE_TARGET");
         return psi;
     }
     async Task<Map> Read(string action,bool background){
@@ -363,9 +467,9 @@ internal sealed class ArkLocal {
                 string next=null;
                 request=Guid.NewGuid().ToString("N");allowPause=false;stopping=false;
                 if(!background){
-                    Btn("Cache").IsEnabled=false;Btn("Report").IsEnabled=false;
+                    Btn("Cache").IsEnabled=false;Btn("Report").IsEnabled=false;Btn("Storage").IsEnabled=false;
                     ActionButton("处理中…",false);
-                    Label("Title",action=="catalog"?"正在扫描 Steam 游戏库":action=="rollback"?"正在继续回滚":action=="scan"?"正在扫描旧版差异":action=="repair"?"正在核对修复方案":action=="recheck"?"正在复查问题文件":action=="status"?"正在检查本地版本":action=="cache"?"正在核对缓存清单":action=="clean"?"正在核对缓存内容":"正在准备更新");
+                    Label("Title",action=="storage"?"正在更改工作目录":action=="catalog"?"正在扫描 Steam 游戏库":action=="rollback"?"正在继续回滚":action=="scan"?"正在扫描旧版差异":action=="repair"?"正在核对修复方案":action=="recheck"?"正在复查问题文件":action=="status"?"正在检查本地版本":action=="cache"?"正在核对缓存清单":action=="clean"?"正在核对缓存内容":"正在准备更新");
                     Label("Detail","请稍候，窗口会显示当前进度。");Meter(false);Icon("busy");
                 }
                 var v=await Read(action,background);
@@ -387,13 +491,22 @@ internal sealed class ArkLocal {
                         if(N(v,"count")<=0){Info("下载缓存","没有可清理的已完成补丁块。");next="status";}
                         else next=Ask("清理已完成的下载缓存","本次可清理 "+N(v,"count").ToString("N0")+" 个数据块，共 "+Size(N(v,"size"))+"。\n只会删除当前已完成版本的补丁块。恢复目录的存档、旧版数据和恢复记录都会保留。\n\n确定清理吗？")?"clean":"status";
                         break;
+                    case "storage":
+                        Info("工作目录已更新",S(v,"reset")=="True"?"已恢复默认存储位置。":"缓存和恢复目录已切换到：\n"+S(v,"storagePath")+"\n\n已有历史备份不会被自动移动。");
+                        next="status";break;
                     case "cleaned":Info("清理完成","已清理 "+Size(N(v,"size"))+" 的下载缓存。");next="status";break;
                     case "rechecked":Info("单文件复查通过","未下载或写入游戏。继续更新前仍会完整校验旧版。");next="status";break;
                     case "rolledBack":Info("回滚完成","已恢复到版本 "+S(v,"build")+"。可打开 Steam 核对更新队列。");next="status";break;
-                    case "completed":Info("原地更新完成",S(v,"count")+" 个文件已全部回读校验通过。\n已提交版本 "+S(v,"build")+"。可以打开 Steam。");next="status";break;
+                    case "completed":
+                        next=Ask("原地更新完成",S(v,"count")+" 个文件已全部回读校验通过。\n已提交版本 "+S(v,"build")+"。可以打开 Steam。\n\n是否立即清理本次更新的下载缓存以释放空间？（恢复数据会保留）")?"cache":"status";
+                        break;
                     case "paused":case "error":
                         if(action=="status" || action=="catalog")throw new InvalidOperationException(S(v,"message"));
-                        Info(kind=="paused"?"已暂停":"任务已停止",S(v,"message")+"\n\n返回首页核对状态。如果显示写入未完成，请保持 Steam 关闭。");
+                        bool mutating=action=="apply" || action=="continue" || action=="repair" || action=="rollback";
+                        if(kind=="paused" || mutating)
+                            Info(kind=="paused"?"已暂停":"任务已停止",S(v,"message")+"\n\n返回首页核对状态。如果显示写入未完成，请保持 Steam 关闭。");
+                        else
+                            Info("无法继续",S(v,"message"));
                         next="status";break;
                     default:throw new InvalidOperationException("没有收到预期的更新结果，请查看运行日志。");
                 }
@@ -409,7 +522,9 @@ internal sealed class ArkLocal {
             polling=false;
             Btn("Scan").IsEnabled=Games.IsEnabled=mode!="resume";
             if(win.IsVisible && mode!="resume")refresh.Start();
-            busy=false;allowPause=false;stopping=false;Btn("Cache").IsEnabled=mode=="current" && N(record,"count")>0;
+            busy=false;allowPause=false;stopping=false;
+            Btn("Cache").IsEnabled=canCleanCache;
+            Btn("Storage").IsEnabled=canChangeStorage;
         }
     }
 
@@ -471,10 +586,15 @@ internal sealed class ArkLocal {
                 if(instance.Btn("Primary").Content.ToString()!="扫描修复" ||
                     !instance.Command("repair").Arguments.EndsWith("repair 111-222 "+instance.approval) ||
                     !instance.RepairPlan(new Map{{"blocks",2},{"missing",1},{"unpacked",4096}}).Contains("4.00 KiB"))return 11;
-                instance.Status(new Map{{"appid","393380"},{"mode","resume"},{"rollback",true},{"job","111-222"}});
-                if(instance.Btn("Primary").Content.ToString()!="继续回滚" || !instance.Command("rollback").Arguments.EndsWith("rollback 111-222"))return 13;
+                instance.Status(new Map{{"appid","393380"},{"mode","available"},{"canCleanCache",true},{"canChangeStorage",true},{"storagePath",@"C:\PRIVATE"},{"job","111-222"}});
+                if(!instance.canCleanCache || !instance.canChangeStorage || instance.diagnostic.Contains("PRIVATE"))return 15;
+                instance.Status(new Map{{"appid","393380"},{"mode","resume"},{"rollback",true},{"canCleanCache",false},{"canChangeStorage",false},{"job","111-222"}});
+                if(instance.Btn("Primary").Content.ToString()!="继续回滚" || instance.canCleanCache || instance.canChangeStorage || !instance.Command("rollback").Arguments.EndsWith("rollback 111-222"))return 13;
                 instance.Status(new Map{{"appid","393380"},{"mode","resume"},{"job","111-222"}});
                 if(instance.Btn("Primary").Content.ToString()!="恢复写入" || instance.rollingBack)return 14;
+                instance.storageTarget=@"H:\PRIVATE\ArkPatchData";
+                var storageCmd=instance.Command("storage");
+                if(storageCmd.Arguments.Contains("PRIVATE") || storageCmd.EnvironmentVariables["ARKPATCH_STORAGE_TARGET"]!=instance.storageTarget)return 16;
                 var check=instance.Command("status");
                 if(check.EnvironmentVariables["ARKPATCH_APPID"]!="393380")return 6;
                 check.Arguments="-E -s -B -X utf8 -c \"import bridge,sys; assert int(bridge.cfg.APP_ID)==393380 and sys.flags.isolated and sys.version_info[:2]==(3,13)\"";

@@ -333,19 +333,21 @@ class RetryTests(unittest.TestCase):
             with patch.object(eng,'durable',side_effect=during_copy):
                 with self.assertRaisesRegex(RuntimeError,'Steam state changed'):dl.transfer(m,one|two)
             self.assertFalse(after)
-            # Pause bit 512 cleared (550 -> 38) blocks second retry dispatch.
+            # Idle states without pause bit 512 (e.g., 38 or 6) and MountedDepots are allowed.
             eng.acf.write_bytes(acf)
             f2,src2,needed=self.block(data=b'third-block')
             def drop_pause(batch):
-                eng.acf.write_bytes(acf.replace(b'"StateFlags"\t"550"',b'"StateFlags"\t"38"'))
+                eng.acf.write_bytes(acf.replace(b'"StateFlags"\t"550"',b'"StateFlags"\t"38"').replace(b'"InstalledDepots"',b'"MountedDepots" { "2399831" "1" } "InstalledDepots"'))
+                src2.write_bytes(b'third-block')
             dl.dispatch.reset_mock();dl.dispatch.side_effect=drop_pause
-            with self.assertRaisesRegex(RuntimeError,'Steam state changed'):dl.transfer(m,needed)
+            dl.transfer(m,needed)
             self.assertEqual(dl.dispatch.call_count,1)
             # Active operation flags block dispatch immediately.
+            f3,src3,needed3=self.block(data=b'fourth-block')
             dl.dispatch.reset_mock()
             for flag in (64,256,65536,131072,524288,1048576,2097152,4194304):
-                eng.acf.write_bytes(acf.replace(b'"StateFlags"\t"550"',f'"StateFlags"\t"{514|flag}"'.encode()))
-                with self.assertRaisesRegex(RuntimeError,'Steam state changed'):dl.transfer(m,needed)
+                eng.acf.write_bytes(acf.replace(b'"StateFlags"\t"550"',f'"StateFlags"\t"{2|flag}"'.encode()))
+                with self.assertRaisesRegex(RuntimeError,'Steam state changed'):dl.transfer(m,needed3)
             dl.dispatch.assert_not_called()
         self.fixture(run)
 
@@ -760,6 +762,220 @@ class RetryTests(unittest.TestCase):
                 moved.rename(rec)
                 self.assertEqual(ui.status()['mode'],'resume')
         self.fixture(run_peer_missing)
+
+
+    def test_cross_drive_steam_stage_cap_and_detailed_space_errors(self):
+        from pathlib import Path
+        import repair
+        def run(m,arr,acf):
+            big=10*2**30
+            fake_plan=deepcopy(pf.load(m['files'][0]))
+            h='a'*40
+            fake_plan['old']={'size':0,'sha':'0'*40,'chunks':[],'absent':True}
+            fake_plan['target']={'size':big,'sha':'1'*40,'chunks':[[0,big,h]]}
+            fake_plan['forward']=[[0,-1,0]]
+            fake_plan['reverse']=[]
+            fake_out=Path('Z:/steamapps/content')
+            enough_z=2*2**30+600*2**20
+            tight_z=2*2**30+100*2**20
+            def usage(free_z):
+                return lambda vol: Mock(free=free_z if str(vol).upper().startswith('Z:') else 50*2**30)
+            with (patch.object(pj,'generate',return_value=iter([fake_plan])),
+                  patch.object(dl,'out',fake_out),
+                  patch.object(pj,'same_volume',return_value=False),
+                  patch.object(pj.shutil,'disk_usage',side_effect=usage(enough_z))):
+                quote=pj.preview(dict(m,files=[]))
+            self.assertEqual(quote['space']['steam'],dl.STEAM_STAGE_CAP)
+            self.assertEqual(quote['space']['cache'],big)
+            with (patch.object(pj,'generate',return_value=iter([fake_plan])),
+                  patch.object(dl,'out',fake_out),
+                  patch.object(pj,'same_volume',return_value=False),
+                  patch.object(pj.shutil,'disk_usage',side_effect=usage(tight_z)),
+                  self.assertRaises(RuntimeError) as ctx):
+                pj.preview(dict(m,files=[]))
+            msg=str(ctx.exception)
+            for token in ('Z:\\','没有足够的临时空间','Steam 盘临时暂存','当前可用','还差约','更改目录'):
+                self.assertIn(token,msg)
+            self.simulate()
+            f=eng.cache/f"{fake_plan['depot']}-{h}.bin"
+            needed={f:(big,h)}
+            with (patch.object(dl,'out',fake_out),
+                  patch.object(dl,'same_volume',return_value=False),
+                  patch.object(dl.shutil,'disk_usage',side_effect=usage(tight_z)),
+                  self.assertRaisesRegex(RuntimeError,'Steam 所在磁盘空间不足')):
+                dl.transfer(m,needed)
+            row=m['files'][0]
+            p=pf.load(row)
+            name=p['name']
+            scan={'index':eng.index_hash,'files':{r['name']:repair.statinfo(eng.root/r['name']) for r in m['files']},
+                  'bad':{name:[[0,'0'*64]]}}
+            with (patch.object(dl,'out',fake_out),
+                  patch.object(dl,'same_volume',return_value=False),
+                  patch.object(repair,'original',return_value=b''),
+                  patch.object(dl,'valid',return_value=False),
+                  patch.object(repair.shutil,'disk_usage',side_effect=lambda vol:Mock(free=2*2**30+512*2**20+1024 if vol.upper().startswith('Z:') else 50*2**30))):
+                rquote,_=repair.estimate(m,scan)
+            self.assertEqual(rquote['extra'],min(p['old']['chunks'][0][1],dl.STEAM_STAGE_CAP))
+        self.fixture(run)
+
+    def test_clean_cache_unlocked_when_update_available_and_blocked_when_active(self):
+        import bridge as ui
+        def run(m,arr,acf):
+            eng.run()
+            new_acf=acf.replace(b'"buildid"\t"111"',b'"buildid"\t"222"').replace(b'"TargetBuildID"\t"222"',b'"TargetBuildID"\t"333"')
+            eng.acf.write_bytes(new_acf)
+            eng.statefile(ui.cfg.settings,{'appid':cfg.APP_ID,'job':'111-222','hash':eng.index_hash,'game':str(eng.root),'cache':str(self.path),'backups':str(eng.vault.parents[1])})
+            marker_copy=eng.vault.parents[1]/'Patch-111-222'/'recovery'/'write'/'complete.json'
+            marker_copy.parent.mkdir(parents=True,exist_ok=True);marker_copy.write_bytes(b'{}')
+            alt=self.path/'new-storage'/'UniversalPreview'/cfg.APP_ID;alt.mkdir(parents=True)
+            with (patch.object(ui.cfg,'home',alt),
+                  patch.object(ui.cfg,'job_cache_root',self.path),
+                  patch.object(ui,'versions',return_value=('333',{})),
+                  patch.object(ui,'sources',return_value=('fixture',[])),
+                  patch.object(ui,'manifest_status',side_effect=lambda r,mode,title,detail,**kw:(mode,title,detail))):
+                st=ui.status()
+                self.assertEqual(st['mode'],'available')
+                self.assertTrue(st['canCleanCache'])
+                self.assertTrue(st['canChangeStorage'])
+                files=list(eng.cache.glob('*.bin'))
+                self.assertTrue(files)
+                ui.execute('clean','222')
+                self.assertFalse(any(f.exists() for f in files))
+                self.assertTrue(list(eng.vault.rglob('*.bin')))
+                self.assertFalse(ui.status()['canCleanCache'])
+        self.fixture(run)
+
+    def test_storage_validation_auto_default_and_unfinished_guard(self):
+        import bridge as ui
+        def run(m,arr,acf):
+            steam_dir=self.path/'Steam';steam_dir.mkdir()
+            apps_dir=steam_dir/'steamapps';apps_dir.mkdir()
+            game_dir=apps_dir/'common'/'Game';game_dir.mkdir(parents=True)
+            fake_acf=apps_dir/'appmanifest_2399830.acf';fake_acf.write_text('')
+            self.assertEqual(cfg.normalize_storage_target('H:\\'),cfg.Path('H:\\ArkPatchData'))
+            for bad in ('relative',r'\\server\share\dir',str(steam_dir),str(steam_dir/'sub'),str(apps_dir),str(game_dir),str(self.path)):
+                with self.assertRaises(cfg.PathIssue):
+                    cfg.validate_storage_choice(bad,steam_dir,apps_dir,(apps_dir,game_dir))
+            good=self.path/'GoodData'
+            self.assertEqual(cfg.validate_storage_choice(str(good),steam_dir,apps_dir,(apps_dir,game_dir)),good)
+            other_root=cfg.Path('Z:\\SteamLibrary\\steamapps\\common\\Game')
+            other_acf=cfg.Path('Z:\\SteamLibrary\\steamapps\\appmanifest_2399830.acf')
+            ctrl=self.path/'ctrl'
+            with (patch.dict(os.environ,{'ARKPATCH_STORAGE':'','ARKPATCH_BACKUPS':''}),
+                  patch.object(cfg,'storage_file',ctrl/'storage.json'),
+                  patch.object(cfg,'base',ctrl),
+                  patch.object(cfg.ctypes.windll.kernel32,'GetDriveTypeW',return_value=3),
+                  patch.object(cfg,'validate_storage_choice',return_value=cfg.Path('Z:\\ArkPatchData'))):
+                chosen,source,d_dir,b_dir=cfg.default_storage_paths(steam_dir,other_root,other_acf,apps_dir)
+            self.assertEqual((chosen,source),(cfg.Path('Z:\\ArkPatchData'),'auto'))
+            self.assertEqual(d_dir,cfg.Path('Z:\\ArkPatchData\\UniversalPreview')/cfg.APP_ID)
+            self.assertEqual(b_dir,cfg.Path('Z:\\ArkPatchData\\UniversalPreview\\Backups')/cfg.APP_ID)
+            ctrl2=self.path/'ctrl2';app_dir=ctrl2/cfg.APP_ID;app_dir.mkdir(parents=True)
+            legacy_bak=self.path/'LegacyBak'
+            eng.statefile(app_dir/'active.json',{'appid':cfg.APP_ID,'job':'111-222','hash':'a'*64,'backups':str(legacy_bak)})
+            with (patch.dict(os.environ,{'ARKPATCH_STORAGE':'','ARKPATCH_BACKUPS':''}),
+                  patch.object(cfg,'storage_file',ctrl2/'storage.json'),
+                  patch.object(cfg,'base',ctrl2)):
+                _,source,d_dir,b_dir=cfg.default_storage_paths(steam_dir,other_root,other_acf,apps_dir)
+            self.assertEqual((source,d_dir,b_dir),('legacy',app_dir,legacy_bak))
+            with patch.object(ui.cfg,'base',ctrl2),self.assertRaisesRegex(RuntimeError,'未完成|请检查恢复目录'):
+                ui.set_storage(str(good))
+            rec=legacy_bak/'Patch-111-222'/'recovery';(rec/'write').mkdir(parents=True)
+            (rec/'index.json').write_bytes(b'{}')
+            (rec/'write'/'complete.json').write_bytes(b'{}')
+            self.assertFalse(cfg.has_unfinished_active(app_dir/'active.json'))
+            new_store=self.path/'NewStore'
+            with (patch.object(ui.cfg,'base',ctrl2),
+                  patch.object(ui.cfg,'storage_file',ctrl2/'storage.json'),
+                  patch.object(ui.cfg,'client_path',return_value=steam_dir),
+                  patch.object(ui.cfg,'installations',return_value=iter([(cfg.APP_ID,game_dir,'Game','',0)])),
+                  patch.object(ui,'emit') as out):
+                ui.set_storage(str(new_store))
+            self.assertEqual(out.call_args.kwargs['storagePath'],str(new_store))
+            self.assertEqual(cfg.read_storage_root(ctrl2/'storage.json'),new_store)
+            with (patch.object(ui.cfg,'base',ctrl2),
+                  patch.object(ui.cfg,'peer_interrupted',return_value={'phase':'write','edition':'ark','app':'2399830'}),
+                  self.assertRaisesRegex(RuntimeError,'方舟专版')):
+                ui.set_storage(str(new_store))
+        self.fixture(run)
+
+
+    def test_old_verified_reuse_skips_rehash_and_rechecks_modified_file(self):
+        import time as _t
+        import verify_build as vb
+        def run(m,arr,acf):
+            old_ts=_t.time()-10
+            for row in m['files']:
+                f=eng.root/row['name']
+                os.utime(f,(old_ts,old_ts))
+            vb.verify('old',scan=True)
+            cert=eng.state(eng.workspace/'old-verified.json',{})
+            self.assertTrue(cert.get('complete'))
+            self.assertIsInstance(cert.get('verified_ns'),int)
+            with patch.object(vb,'scan_blocks',side_effect=AssertionError('should reuse certificate')):
+                self.assertIsNone(vb.verify('old',scan=True))
+            called=[]
+            real_scan=vb.scan_blocks
+            def track(*a,**kw):
+                called.append(1)
+                return real_scan(*a,**kw)
+            with patch.object(vb,'scan_blocks',side_effect=track):
+                self.assertIsNone(vb.verify('old',scan=True,reuse=False))
+            self.assertEqual(len(called),len(m['files']))
+            target=eng.root/m['files'][0]['name']
+            data=bytearray(target.read_bytes());data[0]^=1
+            target.write_bytes(data)
+            damaged=vb.verify('old',scan=True)
+            self.assertIn(m['files'][0]['name'],damaged['bad'])
+        self.fixture(run)
+
+    def test_elevated_steam_mismatch_blocked_with_clear_message(self):
+        import bridge as ui
+        import apply_start as starter
+        def run(m,arr,acf):
+            with (patch.object(dl,'steam_pids',return_value=[4242]),
+                  patch.object(dl,'_process_elevation',side_effect=lambda pid:(False,0) if pid==os.getpid() else (True,0))):
+                self.assertTrue(dl.steam_elevated_mismatch())
+                with self.assertRaisesRegex(RuntimeError,'管理员权限'):
+                    ui.require_safe()
+                with (patch.object(starter,'proc',return_value=True),
+                      patch.object(starter,'ensure_closed'),
+                      self.assertRaisesRegex(RuntimeError,'管理员权限')):
+                    starter.safe_exit()
+            with (patch.object(dl,'steam_pids',return_value=[4242]),
+                  patch.object(dl,'_process_elevation',side_effect=lambda pid:(False,0) if pid==os.getpid() else (None,5))):
+                self.assertTrue(dl.steam_elevated_mismatch())
+            with (patch.object(dl,'steam_pids',return_value=[4242]),
+                  patch.object(dl,'_process_elevation',side_effect=lambda pid:(True,0))):
+                self.assertFalse(dl.steam_elevated_mismatch())
+        self.fixture(run)
+
+    def test_ensure_closed_checks_process_image_path_not_just_basename(self):
+        def run(m,arr,acf):
+            helper=eng.root/'crashpad_handler.exe'
+            helper.write_bytes(b'fake')
+            eng.game_processes.cache_clear()
+            outside=r'C:\Program Files\OtherApp\crashpad_handler.exe'
+            inside=str(helper)
+            csv_data=b'"crashpad_handler.exe","1234","Console","1","10,000 K"\r\n'
+            with (patch.object(eng.subprocess,'check_output',return_value=csv_data),
+                  patch.object(eng,'_process_image_path',return_value=(outside,0))):
+                eng.ensure_closed(False)
+            with (patch.object(eng.subprocess,'check_output',return_value=csv_data),
+                  patch.object(eng,'_process_image_path',return_value=(inside,0)),
+                  self.assertRaisesRegex(RuntimeError,'crashpad_handler.exe')):
+                eng.ensure_closed(False)
+            # Access denied (err=5) conservatively blocks.
+            with (patch.object(eng.subprocess,'check_output',return_value=csv_data),
+                  patch.object(eng,'_process_image_path',return_value=(None,5)),
+                  self.assertRaisesRegex(RuntimeError,'crashpad_handler.exe')):
+                eng.ensure_closed(False)
+            # Gone process (err=87) is ignored.
+            with (patch.object(eng.subprocess,'check_output',return_value=csv_data),
+                  patch.object(eng,'_process_image_path',return_value=(None,87))):
+                eng.ensure_closed(False)
+            eng.game_processes.cache_clear()
+        self.fixture(run)
 
 
 if __name__=='__main__':unittest.main(verbosity=2)

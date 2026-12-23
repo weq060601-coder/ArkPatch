@@ -1,6 +1,6 @@
 from offline_engine import *
 import winreg
-from steam_blocks import steam,proc,steam_io
+from steam_blocks import steam,proc,steam_io,steam_elevated_mismatch,ELEVATED_STEAM_MSG
 
 def wait_for_steam_exit():
     # Stay in the same worker through any Steam confirmation dialog.
@@ -18,7 +18,10 @@ def wait_for_steam_exit():
         if elapsed>=900:
             raise events.Paused('等待 Steam 退出已满 15 分钟，已在写入前暂停。请退出客户端，缓存已齐时可直接继续。')
         if elapsed-last>=2:
-            events.progress('退出 Steam',f'已等待 {elapsed} 秒。请在 Steam 中确认退出，检测到关闭后自动继续。',force=True)
+            msg=(f'已等待 {elapsed} 秒。如 Steam 未自动退出，请直接右键右下角托盘「退出 Steam」，关闭后会自动继续写入。'
+                 if elapsed>=10 else
+                 f'已等待 {elapsed} 秒。请在 Steam 中确认退出，检测到关闭后自动继续。')
+            events.progress('退出 Steam',msg,force=True)
             last=elapsed
         time.sleep(.5)
 
@@ -29,6 +32,7 @@ def safe_exit():
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER,r'Software\Valve\Steam') as key:
         check(int(winreg.QueryValueEx(key,'RunningAppID')[0])==0,'A Steam game is running')
     ensure_closed(False)
+    check(not steam_elevated_mismatch(),ELEVATED_STEAM_MSG)
     print('Requesting normal Steam shutdown',flush=True)
     si=subprocess.STARTUPINFO()
     si.dwFlags |= subprocess.STARTF_USESHOWWINDOW

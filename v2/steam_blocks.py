@@ -6,6 +6,11 @@ from preflight import audit,load,unique,cache,check,acf
 from settings import steam, APP_ID, client_apps
 from steam_manifest import require_public, acf_fields, idle_update_flags
 out=client_apps/'content'
+STEAM_STAGE_CAP = 512 * 2**20  # Cross-drive streaming keeps at most a small batch on Steam's volume.
+
+
+def steam_stage_bytes(amount):
+    return min(max(0, amount), STEAM_STAGE_CAP)
 def steam_io():
     # The client's lifetime is independent of the UI and its pipes.
     return dict(stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,
@@ -23,6 +28,65 @@ def dispatch(batch):
     si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
     si.wShowWindow=subprocess.SW_HIDE
     subprocess.run(args,cwd=steam,timeout=25,check=True,startupinfo=si,**steam_io())
+
+ELEVATED_STEAM_MSG = 'Steam 正以管理员权限运行，普通权限的 ArkPatch 无法向其发送下载或退出指令。请先彻底退出 Steam 后以普通权限重开（勿由加速器提权启动），或右键「以管理员身份运行」ArkPatch。'
+
+def steam_pids():
+    import csv
+    cmd=[str(Path(os.environ['SystemRoot'])/'System32'/'tasklist.exe'),'/FI','IMAGENAME eq steam.exe','/FO','CSV','/NH']
+    try:
+        out=subprocess.check_output(cmd,creationflags=subprocess.CREATE_NO_WINDOW).decode('oem',errors='replace')
+    except (OSError,subprocess.SubprocessError):
+        return []
+    pids=[]
+    for row in csv.reader(out.splitlines()):
+        if len(row)>=2 and row[0].casefold()=='steam.exe' and row[1].isdigit():
+            pids.append(int(row[1]))
+    return pids
+
+def _process_elevation(pid):
+    import ctypes
+    from ctypes import wintypes as w
+    kernel=ctypes.WinDLL('kernel32',use_last_error=True)
+    advapi=ctypes.WinDLL('advapi32',use_last_error=True)
+    kernel.OpenProcess.argtypes=[w.DWORD,w.BOOL,w.DWORD]
+    kernel.OpenProcess.restype=w.HANDLE
+    kernel.CloseHandle.argtypes=[w.HANDLE]
+    kernel.CloseHandle.restype=w.BOOL
+    advapi.OpenProcessToken.argtypes=[w.HANDLE,w.DWORD,ctypes.POINTER(w.HANDLE)]
+    advapi.OpenProcessToken.restype=w.BOOL
+    advapi.GetTokenInformation.argtypes=[w.HANDLE,ctypes.c_int,w.LPVOID,w.DWORD,ctypes.POINTER(w.DWORD)]
+    advapi.GetTokenInformation.restype=w.BOOL
+    hproc=kernel.OpenProcess(0x1000,False,pid)
+    if not hproc:
+        return None,ctypes.get_last_error()
+    try:
+        htok=w.HANDLE()
+        if not advapi.OpenProcessToken(hproc,0x0008,ctypes.byref(htok)):
+            return None,ctypes.get_last_error()
+        try:
+            elev=w.DWORD()
+            ret=w.DWORD()
+            if not advapi.GetTokenInformation(htok,20,ctypes.byref(elev),ctypes.sizeof(elev),ctypes.byref(ret)):
+                return None,ctypes.get_last_error()
+            return bool(elev.value),0
+        finally:
+            kernel.CloseHandle(htok)
+    finally:
+        kernel.CloseHandle(hproc)
+
+def steam_elevated_mismatch():
+    try:
+        self_elev,self_err=_process_elevation(os.getpid())
+        if self_elev is True:
+            return False
+        for pid in steam_pids():
+            elev,err=_process_elevation(pid)
+            if elev is True or err==5:
+                return True
+    except (OSError,AttributeError):
+        return False
+    return False
 
 def proc():
     cmd=[str(Path(os.environ['SystemRoot'])/'System32'/'tasklist.exe'),'/FI','IMAGENAME eq steam.exe','/FO','CSV','/NH']
@@ -215,7 +279,10 @@ def same_volume(source,destination):
 def reserve_space(amount):
     check(shutil.disk_usage(cache).free>amount+2**31,'low cache space')
     if not same_volume(out,cache):
-        check(shutil.disk_usage(out.anchor).free>amount+2**31,'Steam 所在磁盘空间不足，已保留缓存。')
+        need_out=steam_stage_bytes(amount)
+        free_out=shutil.disk_usage(out.anchor).free
+        check(free_out>need_out+2**31,
+              f'Steam 所在磁盘空间不足（需 {need_out/2**30:.2f} GiB + 2 GiB 余量，当前可用 {free_out/2**30:.2f} GiB），已保留缓存。')
 
 
 def verify_cached(f,size,h):
@@ -300,8 +367,9 @@ def transfer(meta,needed,*,repair=False):
     def check_space():
         raw_amount=sum(item[3] for item in todo.values())
         free_cache=shutil.disk_usage(cache).free
-        free_out=free_cache if same_volume(out,cache) else shutil.disk_usage(out.anchor).free
-        if free_cache>raw_amount+2**31 and free_out>raw_amount+2**31:return
+        cross=not same_volume(out,cache)
+        free_out=shutil.disk_usage(out.anchor).free if cross else free_cache
+        if free_cache>raw_amount+2**31 and (not cross or free_out>steam_stage_bytes(raw_amount)+2**31):return
         reclaimable=0
         for src,(f,depot,h,n) in todo.items():
             if not same_volume(src,f):continue
@@ -313,8 +381,10 @@ def transfer(meta,needed,*,repair=False):
                 continue
         amount_needed=raw_amount-reclaimable
         check(free_cache>amount_needed+2**31,'low cache space')
-        if not same_volume(out,cache):
-            check(free_out>amount_needed+2**31,'Steam 所在磁盘空间不足，已保留缓存。')
+        if cross:
+            need_out=steam_stage_bytes(amount_needed)
+            check(free_out>need_out+2**31,
+                  f'Steam 所在磁盘空间不足（需 {need_out/2**30:.2f} GiB + 2 GiB 余量，当前可用 {free_out/2**30:.2f} GiB），已保留缓存。')
     def check_steam_state():
         check(proc(),'Steam has exited')
         raw_acf=acf.read_bytes()
@@ -324,9 +394,7 @@ def transfer(meta,needed,*,repair=False):
         check(all(acf_state.get(k)==str(v) for k,v in [('appid',APP_ID),('buildid',meta['build']),('targetbuildid',meta['target']),('bytesstaged',0),('bytesdownloaded',0)])
               and acf_state.get('stagingsize','0')=='0'
               and not acf_state.get('stageddepots')
-              and not acf_state.get('mounteddepots')
-              and idle_update_flags(flags)
-              and (int(flags)&512==512),
+              and idle_update_flags(flags),
               'Steam state changed')
     def ingest_ready(src,f,n,h):
         nonlocal dirty,finished
@@ -387,7 +455,8 @@ def transfer(meta,needed,*,repair=False):
                     dirty=False
                 checkpoint()
                 now=time.monotonic()
-                progress(stage,f'已校验 {total-len(todo):,} / {total:,} 块   ·   第 {attempt+1} 轮',finished,amount,finished/max(.1,now-started))
+                detail=f'等待 Steam 下载并校验  {total-len(todo):,} / {total:,} 块'+(f'  ·  第 {attempt+1} 轮重试' if attempt else '')
+                progress(stage,detail,finished,amount,finished/max(.1,now-started))
                 for src in list(active):
                     f,depot,h,n=todo[src]
                     try:

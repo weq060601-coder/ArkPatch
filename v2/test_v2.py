@@ -27,6 +27,8 @@ class Tests(unittest.TestCase):
                             stack.enter_context(patch.object(module,k,getattr(eng,k)))
                 stack.enter_context(patch.object(ui.cfg,'home',self.path))
                 stack.enter_context(patch.object(ui.cfg,'base',self.path))
+                stack.enter_context(patch.object(ui.cfg,'job_cache_root',self.path))
+                stack.enter_context(patch.object(ui.cfg,'storage_file',self.path/'storage.json'))
                 stack.enter_context(patch.object(ui.cfg,'settings',self.path/'active.json'))
                 stack.enter_context(patch.object(ui,'HERE',self.path))
                 ui.cfg.settings.write_text('{}')
