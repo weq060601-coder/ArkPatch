@@ -1,6 +1,6 @@
-﻿# Build a Windows x64 portable archive with a pinned Python embeddable runtime.
+# Build a Windows x64 portable archive with a pinned Python embeddable runtime.
 $ErrorActionPreference = 'Stop'
-$version = '3.0.0-preview.10'
+$version = '3.0.0-preview.11'
 $pythonVersion = '3.13.17'
 $pythonSha = '9e35319bffedab8b36ad44d8f377cb4f1733bcec257a0b6d04d94f01486ddb38'
 $bundle = "ArkPatch-v$version-win-x64"
@@ -27,7 +27,7 @@ try {
     foreach ($file in 'ArkPatch.exe','使用说明.txt','CHANGELOG.md') {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot $file) -Destination $stage
     }
-    foreach ($name in 'apply_start','bridge','events','layout','offline_engine','preflight','project','repair','same_build','settings','steam_blocks','steam_manifest','verify_build','version_index') {
+    foreach ($name in 'acf_state','apply_start','bridge','events','layout','offline_engine','preflight','project','repair','same_build','settings','steam_blocks','steam_manifest','verify_build','version_index') {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot "v2\$name.py") -Destination $backend
     }
     Add-Type -AssemblyName System.IO.Compression.FileSystem

@@ -1,6 +1,6 @@
 # ArkPatch · Steam 通用原地更新器
 
-**独立测试分支 test/universal-updater · v3.0.0-preview.9**
+**独立测试分支 test/universal-updater · v3.0.0-preview.11**
 
 从 Steam 游戏库选择已安装游戏，计算差量，复用现有文件内的旧数据块，通过本机 Steam 下载缺少的块。确认后执行原地更新，回读校验完成后才提交该游戏的安装记录。
 
@@ -8,7 +8,14 @@
 
 ![通用更新器界面，红色沙漠示例使用合成数据](v2/src/preview.png)
 
-[下载通用版 Windows x64 便携包](https://github.com/weq060601-coder/ArkPatch/releases/download/v3.0.0-preview.9/ArkPatch-v3.0.0-preview.9-win-x64.zip) · [预发布说明及校验文件](https://github.com/weq060601-coder/ArkPatch/releases/tag/v3.0.0-preview.9)
+[下载通用版 Windows x64 便携包](https://github.com/weq060601-coder/ArkPatch/releases/download/v3.0.0-preview.11/ArkPatch-v3.0.0-preview.11-win-x64.zip) · [预发布说明及校验文件](https://github.com/weq060601-coder/ArkPatch/releases/tag/v3.0.0-preview.11)
+
+## v3.0.0-preview.11 更新与恢复修复
+
+- 首次使用自选工作目录或非系统盘默认目录时，先创建并检查游戏的任务记录目录，避免备份后因缺少目录而失败。
+- 首页、更新规划和写入前检查统一判断 Steam 暂停状态和已挂载内容。目标版本和公开版不一致时，保持更新暂停，等程序自动复查。
+- 每批下载前复查各盘余量，跨盘暂存会计入仍在等待的请求。开始新写入前重新校验旧文件内容。
+- 回滚完成后可以更改工作目录。恢复索引不可用时，接回原备份盘再检查。已开始写入或回滚的任务请先用原版本完成恢复。
 
 ## v3.0.0-preview.9 中断恢复与文件保护
 

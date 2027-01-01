@@ -10,7 +10,7 @@ from preflight import audit,load,check,cache,root,acf,vault,workspace,index_hash
 from layout import layout
 from verify_build import statinfo
 import events
-from steam_manifest import acf_fields,same_commit,idle_update_flags
+from steam_manifest import acf_fields,same_commit,idle_update_flags,no_staging
 from settings import APP_ID,_tokens
 from functools import lru_cache
 
@@ -366,13 +366,12 @@ def inspect_old(meta,raw):
     from steam_manifest import require_public
     text=raw.decode('utf-8-sig')
     require_public(text)
-    fields=acf_fields(raw)['appstate']
+    tree=acf_fields(raw)
+    fields=tree['appstate']
     for k,v in [('appid',APP_ID),('buildid',meta['build']),('targetbuildid',meta['target']),('bytesdownloaded',0),('bytesstaged',0)]:
         check(fields.get(k)==str(v),'Steam state changed: '+k)
-    check(fields.get('stagingsize','0')=='0','Steam has staged data')
-    check(not fields.get('stageddepots') and not fields.get('mounteddepots'),'Steam has staged data')
-    flags=fields.get('stateflags','')
-    check(idle_update_flags(flags) and (int(flags) & 512 == 512),'Steam state changed: pause or branch')
+    check(no_staging(tree),'Steam has staged data')
+    check(idle_update_flags(fields.get('stateflags','')),'Steam state changed: pause or branch')
     rows=fields.get('installeddepots')
     check(isinstance(rows,dict) and len(rows)==len(meta['depots']),'Steam depot set changed')
     for d in meta['depots']:
@@ -436,6 +435,9 @@ def _rewrite_acf(text,meta):
                         edits.append((line_start,end_pos,''))
                     else:
                         edits.append((k_start,v_end,''))
+            elif path in (('mounteddepots',),('appstate','mounteddepots')):
+                check(key in target and v_tok[1:-1]==target[key]['oldId'],'Steam depot set changed')
+                edits.append((v_start,v_end,f'"{target[key]["newId"]}"'))
             elif len(path)==3 and path[:2]==('appstate','installeddepots') and path[2] in target:
                 depot_key=path[2]
                 d=target[depot_key]
@@ -475,6 +477,9 @@ def newacf(meta,raw):
     if remove_single:expected_app.pop('singlefileupdatemode',None)
     expected_depots=expected_app['installeddepots']
     for d in meta['depots']:
+        for container in (expected_app,expected_tree):
+            mounted=container.get('mounteddepots',{})
+            if str(d['depot']) in mounted:mounted[str(d['depot'])]=d['newId']
         row=expected_depots[str(d['depot'])]
         row['manifest']=d['newId']
         row['size']=str(d['newSize'])

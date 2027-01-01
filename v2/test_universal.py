@@ -139,7 +139,13 @@ class MultiGame(unittest.TestCase):
                     self.assertEqual(status['appid'],app)
                 for bad in ('../x',r'..\evil',r'C:\test','Mods\\x','save.sav',r'SquadGame\Saved\Config\x',r'SquadGame\CON'):
                     with self.assertRaises(RuntimeError):pf.game_file(bad)
-                for change in (text.replace('"550"','"6"'),'"SharedDepots" { "42" "1" } '+text,text.replace(app,'98765')):
+                for ready in (text.replace('"550"','"6"'), text.replace('"550"','"38"'),
+                              text + f' "MountedDepots" {{ "{main}" "101" }}'):
+                    acf.write_text(ready)
+                    parsed=sm.parts()
+                    engine.inspect_old(parsed,acf.read_bytes())
+                for change in ('"SharedDepots" { "42" "1" } '+text,
+                               text + f' "StagedDepots" {{ "{main}" "101" }}', text.replace(app,'98765')):
                     acf.write_text(change)
                     with self.assertRaises(RuntimeError):sm.parts()
                 acf.write_bytes(original)
