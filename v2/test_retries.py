@@ -256,12 +256,52 @@ class RetryTests(unittest.TestCase):
             self.simulate()
             f,src,needed=self.block()
             dl.dispatch.side_effect=lambda batch:src.write_bytes(b'half')
-            with (patch.object(dl.shutil,'disk_usage',side_effect=[Mock(free=2**33),Mock(free=2**31)]),
+            with (patch.object(dl.shutil,'disk_usage',side_effect=[Mock(free=2**33),Mock(free=2**33),Mock(free=2**31)]),
                   self.assertRaisesRegex(RuntimeError,'low cache space')):dl.transfer(m,needed)
             self.assertEqual(dl.dispatch.call_count,1)
             self.assertEqual(src.read_bytes(),b'half')
             self.assertFalse(f.exists())
             self.assertEqual(eng.acf.read_bytes(),acf)
+        self.fixture(run)
+
+    def test_download_checks_each_batch_and_charges_timed_out_requests(self):
+        def run(m,arr,acf):
+            self.simulate()
+            dl.time.monotonic.side_effect=iter(range(0,100000,44))
+            self.block()
+            mib=2**20
+            needed={dl.cache/f'2399831-{i:040x}.bin':(mib,f'{i:040x}') for i in range(40)}
+            calls=[]
+            reads=[]
+            def dispatch(batch):
+                calls.extend(batch)
+            def disk_usage(path):
+                if path!=dl.out.anchor:return Mock(free=10*2**30)
+                reads.append(len(calls))
+                return Mock(free=2**31+23*mib)
+            with (patch.object(dl,'same_volume',return_value=False),patch.object(dl,'STEAM_STAGE_CAP',20*mib),
+                  patch.object(dl.shutil,'disk_usage',side_effect=disk_usage),
+                  patch.object(dl,'dispatch',side_effect=dispatch),
+                  self.assertRaisesRegex(RuntimeError,'跨盘暂存上限')):
+                dl.transfer(m,needed)
+            self.assertEqual(len(calls),20)
+            self.assertIn(9,reads)
+            self.assertIn(18,reads)
+            self.assertEqual(eng.acf.read_bytes(),acf)
+        self.fixture(run)
+
+    def test_missing_recovery_keeps_version_and_blocks_apply(self):
+        import bridge as ui
+        def run(m,arr,acf):
+            missing=eng.vault.parent/'offline'/'Patch-111-222'/'recovery'
+            with patch.object(cfg,'vault',missing),patch.object(ui,'prepare') as prepare:
+                status=ui.status()
+                self.assertEqual((status['mode'],status['build'],status['target']),('recovery','111','222'))
+                self.assertEqual(status['backupPath'],str(missing.parent))
+                self.assertFalse(status['canChangeStorage'])
+                self.assertFalse(status['canCleanCache'])
+                with self.assertRaises(RuntimeError):ui.execute('apply','111-222')
+                prepare.assert_not_called()
         self.fixture(run)
 
     def test_no_cross_job_claim_without_observed_file_id(self):
@@ -1219,7 +1259,7 @@ class RetryTests(unittest.TestCase):
                   self.assertRaises(RuntimeError) as ctx):
                 pj.preview(dict(m,files=[]))
             msg=str(ctx.exception)
-            for token in ('Z:\\','没有足够的临时空间','Steam 盘临时暂存','当前可用','还差约','更改目录'):
+            for token in ('Z:\\','没有足够的临时空间','Steam 盘临时暂存','当前可用','还差约','释放空间'):
                 self.assertIn(token,msg)
             # Check transfer() reserve check also uses the 512 MiB cap on cross-drive Steam volume.
             self.simulate()
@@ -1254,7 +1294,9 @@ class RetryTests(unittest.TestCase):
             eng.acf.write_bytes(new_acf)
             eng.statefile(ui.cfg.settings,{'job':'111-222','hash':eng.index_hash,'game':str(eng.root),'cache':str(self.path),'backups':str(eng.vault.parents[1])})
             marker_copy=eng.vault.parents[1]/'Patch-111-222'/'recovery'/'write'/'complete.json'
-            marker_copy.parent.mkdir(parents=True,exist_ok=True);marker_copy.write_bytes(b'{}')
+            marker_copy.parent.mkdir(parents=True,exist_ok=True)
+            for name in ('index.json','write/transaction.json','write/complete.json'):
+                (marker_copy.parent.parent/name).write_bytes((eng.vault/name).read_bytes())
             # Simulate switching working directory after completion; cleaning old cache must still succeed.
             alt=self.path/'new-storage'/'Cache';alt.mkdir(parents=True)
             with (patch.object(ui.cfg,'home',alt),
@@ -1313,7 +1355,22 @@ class RetryTests(unittest.TestCase):
             # Completed job allows changing storage, and configured() keeps reading completed report.
             rec=legacy_bak/'Patch-111-222'/'recovery';(rec/'write').mkdir(parents=True)
             (rec/'write'/'complete.json').write_bytes(b'{}')
-            self.assertFalse(cfg.has_unfinished_active(ctrl/'active.json'))
+            active=ctrl/'active.json'
+            self.assertTrue(cfg.has_unfinished_active(active))
+            eng.run()
+            eng.statefile(active,dict(appid=cfg.APP_ID,job='111-222',hash=eng.index_hash,
+                                      game=str(eng.root),backups=str(legacy_bak)))
+            for name in ('index.json','write/transaction.json','write/complete.json'):
+                (rec/name).write_bytes((eng.vault/name).read_bytes())
+            self.assertFalse(cfg.has_unfinished_active(active))
+            eng.run(True)
+            (rec/'undo').mkdir()
+            (rec/'undo'/'transaction.json').write_bytes((eng.vault/'undo'/'transaction.json').read_bytes())
+            self.assertTrue(cfg.has_unfinished_active(active))
+            (rec/'undo'/'complete.json').write_bytes(b'{}')
+            self.assertTrue(cfg.has_unfinished_active(active))
+            (rec/'undo'/'complete.json').write_bytes((eng.vault/'undo'/'complete.json').read_bytes())
+            self.assertFalse(cfg.has_unfinished_active(active))
             new_store=self.path/'NewStore'
             with (patch.object(ui.cfg,'settings',ctrl/'active.json'),
                   patch.object(ui.cfg,'storage_file',ctrl/'storage.json'),
@@ -1331,36 +1388,29 @@ class RetryTests(unittest.TestCase):
         self.fixture(run)
 
 
-    def test_old_verified_reuse_skips_rehash_and_rechecks_modified_file(self):
-        import time as _t
+    def test_rescan_even_when_file_id_size_and_mtime_are_unchanged(self):
+        import time
         import verify_build as vb
         def run(m,arr,acf):
-            old_ts=_t.time()-10
-            for row in m['files']:
-                f=eng.root/row['name']
-                os.utime(f,(old_ts,old_ts))
-            vb.verify('old',scan=True)
-            cert=eng.state(eng.workspace/'old-verified.json',{})
-            self.assertTrue(cert.get('complete'))
-            self.assertIsInstance(cert.get('verified_ns'),int)
-            # Re-running with reuse=True must skip reading files whose statinfo didn't change and mtime < verified_ns-2s.
-            with patch.object(vb,'scan_blocks',side_effect=AssertionError('should reuse certificate')):
-                self.assertIsNone(vb.verify('old',scan=True))
-            # reuse=False must force full re-read.
-            called=[]
-            real_scan=vb.scan_blocks
-            def track(*a,**kw):
-                called.append(1)
-                return real_scan(*a,**kw)
-            with patch.object(vb,'scan_blocks',side_effect=track):
-                self.assertIsNone(vb.verify('old',scan=True,reuse=False))
-            self.assertEqual(len(called),len(m['files']))
-            # Modifying one file (even with an older mtime) must trigger recheck and detect damage.
-            target=eng.root/m['files'][0]['name']
-            data=bytearray(target.read_bytes());data[0]^=1
+            row=m['files'][0]
+            target=eng.root/row['name']
+            stamp=time.time()-3600
+            os.utime(target,(stamp,stamp))
+            vb.verify(scan=True)
+            before=target.stat()
+            data=bytearray(target.read_bytes())
+            data[0]^=1
             target.write_bytes(data)
-            damaged=vb.verify('old',scan=True)
-            self.assertIn(m['files'][0]['name'],damaged['bad'])
+            os.utime(target,ns=(before.st_atime_ns,before.st_mtime_ns))
+            cert=eng.state(eng.workspace/'old-verified.json',{})
+            self.assertEqual(vb.statinfo(target),cert['files'][row['name']])
+            # Include the metadata-only certificate used by preview.10.
+            cert.update(complete=True,verified_ns=time.time_ns())
+            eng.statefile(eng.workspace/'old-verified.json',cert)
+            self.assertIn(row['name'],vb.verify(scan=True)['bad'])
+            with self.assertRaises(vb.VerificationError):vb.verify()
+            self.assertEqual(target.read_bytes(),data)
+            self.assertFalse((eng.vault/'write'/'transaction.json').exists())
         self.fixture(run)
 
     def test_elevated_steam_mismatch_blocked_with_clear_message(self):

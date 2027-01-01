@@ -1,3 +1,4 @@
+from acf_state import read_steady_acf
 from offline_engine import *
 import winreg
 from steam_blocks import steam,proc,steam_io,steam_elevated_mismatch,ELEVATED_STEAM_MSG
@@ -45,7 +46,7 @@ def start(*,repair_id=None):
     if (vault/'write'/'transaction.json').exists() and finish_interrupted_commit(meta):
         print('已恢复完整的版本记录。可手动启动 Steam。')
         return
-    inspect_old(meta,acf.read_bytes())
+    inspect_old(meta,read_steady_acf(acf))
     old=state(workspace/'old-verified.json',{})
     check(old.get('index')==index_hash and len(old['files'])==len(meta['files']),'precheck is incomplete')
     if not (vault/'write'/'transaction.json').exists():
@@ -65,7 +66,7 @@ def start(*,repair_id=None):
         events.progress('退出 Steam','不强制结束进程，请等待 Steam 退出',force=True)
         safe_exit()
         # A long exit confirmation gives Steam time to change the record.
-        inspect_old(meta,acf.read_bytes())
+        inspect_old(meta,read_steady_acf(acf))
         check(not list((acf.parent/'downloading'/'2399830').glob('**/*')),'another download in progress')
         check(identity(parts())==expected,'Steam 退出期间内容清单已变化，请重新检查。')
     print('Steam closed. Checking local files and cached blocks.',flush=True)

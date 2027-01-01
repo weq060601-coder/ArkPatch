@@ -15,7 +15,7 @@ import repair
 import same_build
 from events import emit,progress,Paused,checkpoint
 from version_index import versions, CacheError, sources
-from steam_manifest import branch_state,acf_fields,idle_update_flags
+from steam_manifest import branch_state,acf_fields,idle_update_flags,no_staging,read_steady_acf,require_public
 
 HERE=Path(__file__).resolve().parent
 GIB=2**30
@@ -23,7 +23,7 @@ CLEANABLE_MODES=('current','available','pending','mismatch','manifest','unknown'
 def hashfile(f):
     with f.open('rb') as h:return hashlib.file_digest(h,'sha256').hexdigest()
 def raw_status():
-    raw=cfg.acf.read_bytes()
+    raw=read_steady_acf(cfg.acf)
     text=raw.decode('utf-8-sig')
     try:fields=acf_fields(raw)['appstate']
     except (RuntimeError,UnicodeError,ValueError):fields=None
@@ -102,6 +102,7 @@ def classify(r,armed=False,mid=False,failure=None):
     if r.get('branch')=='invalid':return 'branch','无法确认 Steam 分支','安装记录不完整，请等 Steam 同步后重新检查。'
     if r.get('beta'):return 'branch','检测到非公开分支','请在 Steam 游戏属性中将测试版参与设为「无」，同步后重新检查。'
     same=r.get('build') not in (None,'0') and r.get('target')==r['build']
+    if r['flags'] & 8388608:return 'waiting','Steam 正在停止更新','请等待 Steam 完成暂停后重新检查。'
     if r['flags'] & 2 and r['touched']:
         if same:return same_build.describe(r)
         return 'waiting','Steam 已开始处理更新','已有下载或暂存数据，请在 Steam 中继续，勿同时写入。'
@@ -115,7 +116,7 @@ def classify(r,armed=False,mid=False,failure=None):
     if same:return same_build.describe(r)
     if r['flags'] & 2 and r['target'] not in ('0',r['build']):
         if r['latest']!=r['target']:
-            return 'mismatch','Steam 目标与公开版不同','请核对下方版本号。保持更新暂停，等待 Steam 同步，必要时重启客户端。'
+            return 'mismatch','Steam 目标与公开版不同','请保持 Steam 更新暂停。更新队列和公开版的版本号一致后，程序会自动复查。'
         if armed and failure:
             name=Path(failure['name']).name
             if failure.get('code') in ('hash','chunk'):
@@ -172,10 +173,10 @@ def verification_failure(m):
         pass
     return None
 
-def verify_source(m,only=None,*,scan=False,reuse=True):
+def verify_source(m,only=None,*,scan=False):
     marker=cfg.workspace/'verify-error.json'
     try:
-        damaged=verify(only=only,scan=scan,reuse=reuse)
+        damaged=verify(only=only,scan=scan)
     except VerificationError as exc:
         statefile(marker,dict(job=jobid(m),index=cfg.index_hash,code=exc.code,name=exc.name,
                               offset=exc.offset,time=int(time.time())))
@@ -203,13 +204,14 @@ def status():
     r=raw_status()
     r['pathIssue']='ok'
     m=None;mid=False
-    rollback=pending_rollback()
+    has_record=cfg.settings.exists()
+    missing_recovery=has_record and not (cfg.vault/'index.json').is_file()
+    rollback=not missing_recovery and pending_rollback()
     if rollback:
         m=audit()
         check((cfg.vault/'write'/'complete.json').is_file(),'回滚记录异常，请保持 Steam 关闭并保留恢复目录。')
         mid=True
-    elif cfg.settings.exists() and not (cfg.vault/'write'/'complete.json').exists():
-        if not (cfg.vault/'index.json').is_file():raise RuntimeError('恢复目录不可用，请检查备份盘。')
+    elif has_record and not missing_recovery and not (cfg.vault/'write'/'complete.json').exists():
         m=audit()
         mid=(cfg.vault/'write'/'transaction.json').exists()
         if not mid and (r['target'],r['build'])!=(m['target'],m['build']):m=None
@@ -218,6 +220,10 @@ def status():
     if rollback:
         mode,title,detail='resume','上次回滚尚未完成','请保持 Steam 和游戏关闭，继续恢复到版本 '+m['build']+'。'
         r['rollback']=True
+    if missing_recovery:
+        mode,title='recovery','恢复目录不可用'
+        detail='找不到上次任务的恢复索引。请保持 Steam 关闭，连接原备份盘后重新检查。'
+        r.update(pathRole='backup',pathIssue='missing')
     peer=cfg.peer_interrupted()
     if peer:
         mode='peer'
@@ -259,9 +265,9 @@ def status():
                 can_clean=any(base.glob('*.bin'))
         except OSError:
             can_clean=False
-    can_change_storage=(mode not in ('resume','continue','repair','peer')
+    can_change_storage=(mode not in ('resume','continue','repair','peer','recovery')
                         and not rollback and not cfg.has_unfinished_active(cfg.settings))
-    return dict(**r,mode=mode,title=title,detail=detail,steam=online,backupPath=str(cfg.backups),
+    return dict(**r,mode=mode,title=title,detail=detail,steam=online,backupPath=str(cfg.vault.parent if missing_recovery else cfg.backups),
                 cachePath=str(cfg.home),storagePath=str(cfg.storage_root),storageSource=cfg.storage_source,
                 canCleanCache=can_clean,canChangeStorage=can_change_storage,
                 report=report,disks=disks,job=ident)
@@ -323,20 +329,13 @@ def same_update(m):
     check(jobid(current)==jobid(m) and content_ids(current)==content_ids(m),'检测到另一版本或内容包，请重新检查')
 
 def require_steam_paused():
-    for attempt in range(4):
-        raw=cfg.acf.read_bytes()
-        fields=acf_fields(raw)['appstate']
-        flags=fields.get('stateflags','')
-        if (idle_update_flags(flags)
-                and fields.get('bytesdownloaded','0')=='0'
-                and fields.get('bytesstaged','0')=='0'
-                and fields.get('stagingsize','0')=='0'
-                and not fields.get('stageddepots')):
-            return
-        if flags.isdigit() and (int(flags)&8388608) and attempt<3:
-            time.sleep(.5)
-            continue
-        check(False,f'请先在 Steam 下载页暂停方舟更新，再继续。（Steam 当前仍有活动任务或暂存记录，状态码 {flags or "未知"}）')
+    raw=read_steady_acf(cfg.acf)
+    require_public(raw.decode('utf-8-sig'))
+    tree=acf_fields(raw)
+    fields=tree['appstate']
+    flags=fields.get('stateflags','')
+    check(fields.get('appid')==cfg.APP_ID and idle_update_flags(flags) and no_staging(tree),
+          f'请先在 Steam 下载页暂停本游戏的更新，再继续。（Steam 当前仍有活动任务或暂存记录，状态码 {flags or "未知"}）')
 def missing_patch_cache(m):
     for row in m['files']:
         p=load(row,allow_missing=True)
@@ -405,18 +404,15 @@ def plan_id(meta,result):
     data=[jobid(meta),meta.get('cycle',0),content_ids(meta),result,*map(str,(cfg.steam,cfg.acf,cfg.root,cfg.home,cfg.backups))]
     return hashlib.sha256(json.dumps(data,sort_keys=True,separators=(',',':')).encode()).hexdigest()
 def probe_writable(folder):
-    folder.mkdir(parents=True,exist_ok=True)
-    probe=folder/f'.arkpatch-write-test-{os.getpid()}-{time.time_ns()}'
+    import tempfile
     try:
-        fd=os.open(str(probe),os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
-        os.close(fd)
+        folder.mkdir(parents=True,exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=folder,prefix='.arkpatch-write-test-') as probe:
+            probe.write(b'1')
+            probe.flush()
     except OSError as exc:
-        raise RuntimeError('所选目录不可写，请选择其他位置或检查权限。') from exc
-    finally:
-        try:
-            if os.path.lexists(probe):probe.unlink()
-        except OSError:
-            pass
+        raise RuntimeError(f'目录不可写，请检查权限和可用空间。\n{folder}') from exc
+
 def set_storage(target_text):
     peer=cfg.peer_interrupted()
     check(not peer,peer_block_message(peer) if peer else '')
@@ -431,6 +427,7 @@ def set_storage(target_text):
                     check(not pending_rollback(),'当前有未完成的回滚任务，禁止更改目录。')
             text=(target_text or '').strip()
             if text=='reset':
+                cfg.archive_superseded()
                 if os.path.lexists(cfg.storage_file):
                     check(not cfg.storage_file.is_symlink() and cfg.storage_file.resolve(strict=True)==cfg.storage_file,
                           '存储配置文件异常。')
@@ -444,6 +441,7 @@ def set_storage(target_text):
             s_root=cfg.local_folder(s_inst,'game')
             target=cfg.validate_storage_choice(text,s_steam,s_root,s_acf,s_apps)
             probe_writable(target)
+            cfg.archive_superseded()
             statefile(cfg.storage_file,{'root':str(target)})
             emit('storage',storagePath=str(target))
 def execute(action,key='',approved=''):
@@ -487,7 +485,7 @@ def execute(action,key='',approved=''):
                 else:
                     m=audit()
                     same_update(m)
-                    if not verify_source(m,scan=True,reuse=False):emit('rescanned')
+                    if not verify_source(m,scan=True):emit('rescanned')
             return
         if action=='recheck':
             check(now['mode']=='repair','当前任务没有需要复查的文件。')
@@ -519,6 +517,11 @@ def execute(action,key='',approved=''):
         check(jobid(current)==key and content_ids(meta)==content_ids(current),'版本或内容包已变化，请重新检查。')
         if result['space']['cache']>0:require_steam_paused()
         cfg.validate_paths()
+        # The per-game control directory may be on another drive than cfg.home.
+        parent=cfg.settings.parent
+        check(parent.resolve()==parent and not parent.is_junction(),'任务记录目录异常，请检查本机应用数据目录。')
+        probe_writable(parent)
+        check(parent.resolve(strict=True)==parent,'任务记录目录发生变化。')
         prepare(meta,expected_saves=result['saves'])
         work,_=open_project(meta)
         statefile(work/'amounts.json',result)

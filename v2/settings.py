@@ -1,5 +1,7 @@
 """Resolve the local Steam installation. No account or login data is needed."""
 import ctypes
+import hashlib
+from acf_state import _tokens, branch_state, acf_fields, no_staging
 import json
 import os
 import re
@@ -187,29 +189,101 @@ def read_storage_root(file=None):
     return Path(info['root'])
 
 
-def is_completed_record(info):
-    if (not isinstance(info, dict) or not isinstance(info.get('job'), str)
-            or not re.fullmatch(r'[0-9]+-[0-9]+(?:-r[1-9][0-9]{0,5})?', info['job'])
-            or not isinstance(info.get('backups'), str) or not info['backups']):
+def record_bytes(path):
+    if not path.is_absolute() or path.resolve(strict=True) != path or path.stat().st_nlink != 1:
+        raise ValueError('任务记录路径异常')
+    return path.read_bytes()
+
+
+def steam_finished_plan(info, meta, app):
+    # Only a never-started plan for the exact installed target may be retired.
+    path = Path(info['record'])
+    if path.name.lower() != f'appmanifest_{app}.acf':
         return False
-    recovery = Path(info['backups']) / ('Patch-' + info['job']) / 'recovery'
+    raw = record_bytes(path)
+    tree = acf_fields(raw)
+    fields = tree['appstate']
+    if (fields.get('appid') != app or fields.get('stateflags') != '4'
+            or fields.get('updateresult') != '0' or fields.get('buildid') != meta['target']
+            or fields.get('targetbuildid') not in ('0', meta['target'])
+            or branch_state(raw.decode('utf-8-sig')) not in ('default','empty','public')
+            or not no_staging(tree, completed=True)):
+        return False
+    folder = fields['installdir']
+    if (not folder or Path(folder).name != folder or folder in ('.', '..')
+            or (path.parent / 'common' / folder).resolve(strict=True) != Path(info['game'])):
+        return False
+    installed = fields['installeddepots']
+    depots = meta['depots']
+    pending = path.parent / 'downloading' / app
+    if pending.exists() and (not pending.is_dir() or any(pending.iterdir())):
+        return False
+    return (bool(depots) and len(installed) == len(depots)
+            and fields.get('sizeondisk') == str(sum(d['newSize'] for d in depots))
+            and all(installed[str(d['depot'])]['manifest'] == d['newId'] and
+                    installed[str(d['depot'])]['size'] == str(d['newSize']) for d in depots))
+
+
+def record_status(info, app):
     try:
-        return ((recovery / 'write' / 'complete.json').is_file()
-                and not (recovery / 'undo' / 'transaction.json').exists())
-    except OSError:
-        return False
+        if (not isinstance(info, dict) or not isinstance(info.get('job'), str)
+                or not re.fullmatch(r'[0-9]+-[0-9]+(?:-r[1-9][0-9]{0,5})?', info['job'])
+                or not info.get('backups') or not app.isdecimal() or info.get('appid', app) != app):
+            return 'blocked'
+        recovery = Path(info['backups']) / ('Patch-' + info['job']) / 'recovery'
+        data = record_bytes(recovery / 'index.json')
+        if hashlib.sha256(data).hexdigest() != info['hash']:
+            return 'blocked'
+        meta = json.loads(data)
+        cycle = meta.get('cycle', 0)
+        job = meta['build'] + '-' + meta['target'] + (f'-r{cycle}' if cycle else '')
+        names = {f['name'] for f in meta['files']}
+        if (job != info['job'] or not names or len(names) != len(meta['files'])
+                or meta.get('appid', app) != app or meta.get('game', info['game']) != info['game']):
+            return 'blocked'
+        phase = None
+        for step in ('write', 'undo'):
+            marker = recovery / step / 'transaction.json'
+            complete = recovery / step / 'complete.json'
+            if not os.path.lexists(marker) and not os.path.lexists(complete):
+                continue
+            final = json.loads(record_bytes(complete))
+            if ((step == 'undo' and phase != 'write') or final['index'] != info['hash']
+                    or final['active'] is not None or final.get('repairing') or final.get('repairing_block') is not None
+                    or not isinstance(final['files'], dict) or set(final['files']) != names
+                    or json.loads(record_bytes(marker)) != final):
+                return 'blocked'
+            phase = step
+        if phase:
+            return phase
+        if steam_finished_plan(info, meta, app):
+            return 'superseded'
+    except (OSError, ValueError, TypeError, RuntimeError, KeyError, AttributeError):
+        pass
+    return 'blocked'
+
+
+def active_status(active_file):
+    if not os.path.lexists(active_file):
+        return 'none'
+    try:
+        return record_status(json.loads(record_bytes(active_file)), APP_ID)
+    except (OSError, ValueError, RuntimeError):
+        return 'blocked'
 
 
 def has_unfinished_active(active_file):
-    if not os.path.lexists(active_file):
-        return False
-    try:
-        if active_file.is_symlink() or active_file.resolve(strict=True) != active_file or active_file.stat().st_nlink != 1:
-            return True
-        info = json.loads(active_file.read_bytes())
-    except (OSError, ValueError):
-        return True
-    return not is_completed_record(info)
+    return active_status(active_file) == 'blocked'
+
+
+def archive_superseded():
+    # Called under both locks. Keep the original pointer, backup and cache.
+    for active_file in (settings,):
+        status = active_status(active_file)
+        if status == 'blocked':
+            raise RuntimeError('任务状态已改变，请重新检查后再更改目录。')
+        if status == 'superseded':
+            active_file.rename(active_file.with_name('superseded-' + os.urandom(12).hex() + '.json'))
 
 
 def normalize_storage_target(chosen):
@@ -309,7 +383,7 @@ def configured():
         recorded_cache = home if recorded_backups == backups else control_dir
     if 'record' in s and (not isinstance(s['record'], str) or Path(s['record']) != acf):
         raise PathIssue('record', 'changed')
-    if not is_completed_record(s):
+    if record_status(s, APP_ID) == 'blocked':
         if recorded_backups != backups:
             raise PathIssue('backup', 'changed')
         if recorded_cache != home:

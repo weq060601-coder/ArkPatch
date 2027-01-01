@@ -1,10 +1,11 @@
 """Use the existing signed-in Steam client as the only network transport."""
 import os,sys,subprocess,time,hashlib,shutil,re
 from pathlib import Path
+from collections import deque
 from events import progress,checkpoint
 from preflight import audit,load,unique,cache,check,acf
 from settings import steam,APP_ID,client_apps
-from steam_manifest import require_public, acf_fields, idle_update_flags
+from steam_manifest import require_public, acf_fields, idle_update_flags, no_staging, read_steady_acf
 out=client_apps/'content'
 STEAM_STAGE_CAP = 512 * 2**20  # Cross-drive streaming keeps at most a small batch on Steam's volume.
 
@@ -362,6 +363,11 @@ def transfer(meta,needed,*,repair=False):
     finished=0
     progress(stage,f'已缓存 {total-len(todo)} / {total} 块',0,amount,force=True)
     busy=set()
+    cross_drive=not same_volume(out,cache)
+    # A timed-out request can still arrive. Charge it until its block verifies,
+    # including requests from the current plan that were pending on restart.
+    reserved={src:item[3] for src,item in todo.items() if src.name in requests.pending}
+    reserved_bytes=sum(reserved.values())
     dirty=False
     completed_loop=False
     def check_space():
@@ -387,17 +393,15 @@ def transfer(meta,needed,*,repair=False):
                   f'Steam 所在磁盘空间不足（需 {need_out/2**30:.2f} GiB + 2 GiB 余量，当前可用 {free_out/2**30:.2f} GiB），已保留缓存。')
     def check_steam_state():
         check(proc(),'Steam has exited')
-        raw_acf=acf.read_bytes()
+        raw_acf=read_steady_acf(acf)
         require_public(raw_acf.decode('utf-8-sig'))
-        acf_state=acf_fields(raw_acf)['appstate']
-        flags=acf_state.get('stateflags','')
-        check(all(acf_state.get(k)==str(v) for k,v in [('appid',APP_ID),('buildid',meta['build']),('targetbuildid',meta['target']),('bytesstaged',0),('bytesdownloaded',0)])
-              and acf_state.get('stagingsize','0')=='0'
-              and not acf_state.get('stageddepots')
-              and idle_update_flags(flags),
-              'Steam state changed')
+        tree=acf_fields(raw_acf)
+        fields=tree['appstate']
+        check(fields.get('appid')==APP_ID and fields.get('buildid')==str(meta['build'])
+              and fields.get('targetbuildid')==str(meta['target']) and no_staging(tree)
+              and idle_update_flags(fields.get('stateflags','')), 'Steam state changed')
     def ingest_ready(src,f,n,h):
-        nonlocal dirty,finished
+        nonlocal dirty,finished,reserved_bytes
         if requests.observe(src):
             requests.save()
             dirty=False
@@ -411,6 +415,7 @@ def transfer(meta,needed,*,repair=False):
                 finished+=n
                 active.pop(src,None)
                 todo.pop(src,None)
+                reserved_bytes-=reserved.pop(src,0)
                 return True
             return False
         identity=stamp(src)
@@ -439,13 +444,14 @@ def transfer(meta,needed,*,repair=False):
         finished+=n
         active.pop(src,None)
         todo.pop(src,None)
+        reserved_bytes-=reserved.pop(src,0)
         return True
     try:
         for attempt in range(4):
             # Quarantined bytes still consume space on retries. Recheck the
             # remaining requirement before sending another round to Steam.
             check_space()
-            pending=list(todo);active={}
+            pending=deque(sorted(todo,key=lambda src:src not in reserved));active={}
             busy.clear()
             while pending or active:
                 changed=False
@@ -468,23 +474,40 @@ def transfer(meta,needed,*,repair=False):
                 if pending and len(active)<=7:
                     check_steam_state()
                     batch=[]
-                    for src in pending[:9]:
+                    free=shutil.disk_usage(out.anchor if cross_drive else cache).free
+                    blocked=''
+                    for _ in range(min(9,len(pending))):
+                        src=pending[0]
                         f,depot,h,n=todo[src]
                         try:
-                            if ingest_ready(src,f,n,h):continue
-                            active[src]=now
+                            if ingest_ready(src,f,n,h):
+                                pending.popleft()
+                                continue
+                            projected=reserved_bytes+(n if src not in reserved else 0)
+                            if cross_drive and src not in reserved and projected>STEAM_STAGE_CAP:
+                                blocked='Steam 仍有数据块未返回，已达到跨盘暂存上限。已保留缓存，请稍后继续。'
+                                break
+                            if free<=projected+2**31:
+                                blocked=(f'{out.drive} Steam 暂存空间不足（需 {projected/2**30:.2f} GiB + 2 GiB 余量，'
+                                         f'当前可用 {free/2**30:.2f} GiB）。已保留缓存，请释放该盘空间后继续。'
+                                         if cross_drive else 'low cache space')
+                                break
                             if requests.reserve(src,n,h):
                                 batch.append((depot,h))
+                                reserved_bytes=projected
+                                reserved[src]=n
                         except (PermissionError,FileNotFoundError,OutputBusy):
                             # Keep polling this output, and send the rest of the batch.
-                            active[src]=now
                             busy.add(src)
-                    del pending[:9]
+                        active[src]=now
+                        pending.popleft()
                     if batch:
                         check_steam_state()
                         requests.save()
                         dirty=False
                         dispatch(batch)
+                    if blocked and not active:
+                        raise RuntimeError(blocked)
                 if now-last>12:
                     print('verified',total-len(todo),'/',total,'elapsed',int(now-started),'s',flush=True);last=now
                 time.sleep(.2)

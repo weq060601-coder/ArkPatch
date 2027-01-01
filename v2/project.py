@@ -196,10 +196,14 @@ def space_error(volume,items,need,margin,free):
     detail=' + '.join(f'{label} {size/2**30:.2f} GiB' for label,size in items if size>0)
     if not detail:
         detail='基础安全检查'
+    movable=any(label in ('补丁缓存','存档与恢复','存档备份') for label,size in items if size>0)
+    advice=('可在「更改目录」中选择空间更充足的盘，供后续任务使用。' if movable else
+            f'请在 {volume} 释放空间后重试。')
     return (f'{volume} 没有足够的临时空间和安全余量。\n'
             f'用途：{detail}，另需安全余量 {margin} GiB，共需 {required/2**30:.2f} GiB。\n'
             f'当前可用：{free/2**30:.2f} GiB，还差约 {shortfall/2**30:.2f} GiB。\n'
-            f'建议：点击界面右上「更改目录」将缓存和备份切换到剩余空间更大的磁盘，或先「清理下载缓存」。')
+            +advice)
+
 
 def required_volumes(locations):
     # Multiple roles may share a drive. Sum the data and keep the largest margin.
@@ -279,6 +283,8 @@ def prepare(meta,*,expected_saves=None):
     work,v=open_project(meta)
     check(not any((v/phase/name).exists() for phase in ('write','undo') for name in ('transaction.json','complete.json')),
           '已有写入进度，不能重建此任务')
+    check(settings.parent.resolve()==settings.parent,'任务记录目录异常')
+    settings.parent.mkdir(exist_ok=True,parents=True)
     for folder in (work,v):folder.mkdir(exist_ok=True,parents=True)
     inputs=preparation_inputs(meta)
     marker=safe_block(v/'preparing.json')

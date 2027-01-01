@@ -15,7 +15,7 @@ using Map=System.Collections.Generic.Dictionary<string,object>;
 using IOPath=System.IO.Path;
 using ShapePath=System.Windows.Shapes.Path;
 
-[assembly: System.Reflection.AssemblyVersion("2.1.10.0")]
+[assembly: System.Reflection.AssemblyVersion("2.1.11.0")]
 internal sealed class ArkLocal {
     static readonly string Folder=AppDomain.CurrentDomain.BaseDirectory;
     static readonly string Work=IOPath.Combine(Folder,"v2");
@@ -38,9 +38,9 @@ internal sealed class ArkLocal {
     string request, mode="", job="", phase="", approval="", cacheBuild="", storageTarget="";
     Map record;
     readonly System.Windows.Threading.DispatcherTimer refresh=new System.Windows.Threading.DispatcherTimer{Interval=TimeSpan.FromSeconds(15)};
-    string diagnostic="ArkPatch v2.1.10\r\nmode=initializing";
+    string diagnostic="ArkPatch v2.1.11\r\nmode=initializing";
     static string DiagnosticText(Map v){
-        var lines=new StringBuilder("ArkPatch v2.1.10\r\n");
+        var lines=new StringBuilder("ArkPatch v2.1.11\r\n");
         foreach(string key in new[]{"mode","rollback","cacheKind","cacheCount","cacheError","steam","build","target","latest","flags","result","touched","download","downloaded","stageBytes","staged","stagingSize","stagingState","depotState","installedCount","differentCount","unknownCount","beta","branch","pathRole","pathIssue","manifestIssue","depot","failureCode","failureOffset"}){
             string value=S(v,key);
             if(Regex.IsMatch(value,@"\A[a-zA-Z0-9_-]{1,24}\z"))lines.AppendLine(key+"="+value);
@@ -58,12 +58,12 @@ internal sealed class ArkLocal {
         catch(Exception ex){Info("无法保存诊断报告",ex.Message);}
     }
     static bool AutoCheck(string state){
-        return state=="same" || state=="unknown" || state=="pending" || state=="mismatch" || state=="manifest";
+        return state=="same" || state=="unknown" || state=="pending" || state=="mismatch" || state=="manifest" || state=="recovery";
     }
     string backupPath="", cachePath="", storagePath="";
     void OpenBackups(){
         if(Directory.Exists(backupPath)) Open(backupPath);
-        else Info("备份目录","首次备份时会自动创建目录。\n"+backupPath);
+        else Info("备份目录",mode=="recovery"?"请连接原备份盘并确认这个任务目录仍在。\n"+backupPath:"首次备份时会自动创建目录。\n"+backupPath);
     }
     [System.Runtime.InteropServices.ComImport, System.Runtime.InteropServices.Guid("DC1C5A9C-E88A-4dde-A5A1-60F82A20AEF7")]
     class FileOpenDialogRCW {}

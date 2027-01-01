@@ -11,9 +11,15 @@ A Windows utility for applying eligible **ARK: Survival Ascended** updates in pl
 
 ## 下载已发布的便携版
 
-[下载 ArkPatch v2.1.9 Windows x64 便携版](https://github.com/weq060601-coder/ArkPatch/releases/download/v2.1.9/ArkPatch-v2.1.9-win-x64.zip) · [发布说明与 SHA-256 校验文件](https://github.com/weq060601-coder/ArkPatch/releases/tag/v2.1.9)
+[下载方舟专版 v2.1.11 Windows x64 便携包](https://github.com/weq060601-coder/ArkPatch/releases/download/v2.1.11/ArkPatch-v2.1.11-win-x64.zip) · [发布说明与 SHA-256 校验文件](https://github.com/weq060601-coder/ArkPatch/releases/tag/v2.1.11) · [Steam 通用版 v3.0.0-preview.11](https://github.com/weq060601-coder/ArkPatch/releases/tag/v3.0.0-preview.11)
 
 将整个 ZIP 解压到本地目录，双击 **ArkPatch.exe**。请保留同目录的 `runtime` 和 `v2` 文件夹。便携版内置 Python 3.13，使用 Windows 的 .NET Framework 4.8。GitHub 自动提供的 Source code 压缩包仅包含源码。
+
+## v2.1.11 更新与恢复修复
+
+- Steam 目标版本和公开版不一致时，保持更新暂停，等程序自动复查。每批下载前都会检查各盘余量，跨盘暂存会计入仍在等待的请求。
+- 开始新写入前重新校验旧文件内容。恢复索引不可用时，接回原备份盘再检查。已开始写入或回滚的任务请先用原版本完成恢复。
+- 回滚完成后可以更改工作目录。如果 Steam 已经完成同一更新，切换目录时会归档尚未开始写入的任务，保留恢复文件。
 
 ## v2.1.9 中断恢复与文件保护
 
